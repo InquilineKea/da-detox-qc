@@ -1,0 +1,11 @@
+MeSH gpu_opt min (default geomeTRIC criteria): 87 optimisation steps, |dE|<1e-7 Eh per step, never met displacement criteria; killed, rerun with convergence_drms=1e-2, convergence_dmax=2e-2
+MeSH rerun with looser displacement criteria also stalled: gradient plateau rms 4.3e-4 Eh/bohr with net translation/rotation forces while E is flat to 1e-8 Eh (SMD gradient noise). Rerun with GOPT_LOOSE=1 (grms 6e-4, gmax 1e-3).
+MeNH3: strict criteria stalled at 74 steps (energy flat at 1e-7 Eh); killed and requeued (strict limited to 40 steps for <=12 atoms, then loose retry)
+MeNH3 first-pass Hessian (result_imag.json): one mode at 10212i cm-1 and Hessian elements up to 8.6 Eh/bohr^2 -> numerically corrupt Hessian, not a physical imaginary mode; geometry displaced and re-optimised, Hessian to be recomputed
+Cys_amine: cupy OutOfMemoryError during optimisation while three jobs shared the T4 (S5_TS initial Hessian peak); requeued, worker now requeues such crashes automatically
+S5_TS: cudaErrorMemoryAllocation after the initial Hessian while three jobs shared the T4 (failed_oom.json); initial Hessian h0.txt kept and reused; concurrency reduced to two streams
+05:10 S5_TS (2nd time) and S5_rev: both died with CUDA out-of-memory with only two jobs on the card (S5_rev Hessian, 28 atoms, sized from free memory). Fix: Hessians serialised with a file lock + retry; OOM in optimisation exits without failed.json so the worker requeues. Both requeued.
+05:51 S5_fwd: OOM in final Hessian (old code without the Hessian lock, colliding with S5_TS initial Hessian); requeued from converged opt.xyz
+07:31 S6_TS: OOM in optimisation while S6_rev Hessian held most of the card; auto-requeued. Fix: each job now reports 4.5 GB less free memory to gpu4pyscf (memGetInfo wrapper) so a Hessian leaves room for the second job.
+07:5x session suspended (quota): S2_TS and S6_fwd interrupted mid-run, plus 7 CPU single points; all requeued on resume 15:26
+15:44 S2_TS OOM again with 4.5 GB headroom (Hessian of the other job peaked at 9.6 GB); headroom raised to 6.5 GB

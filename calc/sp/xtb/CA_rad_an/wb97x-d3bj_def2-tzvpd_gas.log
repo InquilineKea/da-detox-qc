@@ -1,0 +1,222 @@
+#INFO: **** input file is /home/ubuntu/repos/da-detox-qc/scripts/sp.py ****
+"""DFT single point. Usage: sp.py NAME XC BASIS SOLV(gas|smd) [geom=xtb] [stab]
+Writes calc/sp/<geom>/<NAME>/<XC>_<BASIS>_<SOLV>.json (+ .chk, .log). Skips if json exists."""
+import sys, os, json, time, resource
+import numpy as np
+from pyscf import gto, dft, lib
+from common import *
+def run(name, xc, basis, solvent='gas', geom='xtb', stab=''):
+    meta = json.load(open(ROOT/'structures'/name/'meta.json'))
+    xyz = ROOT/'structures'/name/f'{geom}.xyz'
+    out = ROOT/'calc/sp'/geom/name; out.mkdir(parents=True, exist_ok=True)
+    tag = f"{xc}_{basis}_{solvent}" + ('_stab' if stab else ''); jf = out/f'{tag}.json'
+    if jf.exists(): return json.load(open(jf))
+    t0 = time.time(); q, mult = meta['charge'], meta['mult']
+    mol = gto.M(atom=read_xyz(xyz), basis=basis, charge=q, spin=mult-1, verbose=4, output=str(out/f'{tag}.log'), max_memory=3000)
+    mf = (dft.RKS(mol) if mult == 1 else dft.UKS(mol)); mf.xc = 'pbe0' if xc.startswith('pbe0') else xc
+    if xc == 'pbe0-d3bj': mf.disp = 'd3bj'
+    mf.grids.level = 3; mf = mf.density_fit()
+    if solvent == 'smd': mf = mf.SMD(); mf.with_solvent.solvent = 'water'; mf.with_solvent.lebedev_order = 17
+    mf.chkfile = str(out/f'{tag}.chk'); mf.max_cycle = 120; mf.conv_tol = 1e-8
+    r = dict(name=name, xc=xc, basis=basis, geom=geom, solvent=solvent, nao=int(mol.nao), natm=mol.natm)
+    e = mf.kernel(); r['converged'] = bool(mf.converged)
+    if not mf.converged:
+        r['first_pass_failed'] = True
+        mf.level_shift = 0.3; mf.damp = 0.3; mf.max_cycle = 300; e = mf.kernel(mf.make_rdm1()); r['converged'] = bool(mf.converged)
+    if stab:
+        try:
+            st = mf.stability(return_status=True); r['stable'] = bool(st[2])
+            if not st[2]:
+                e2 = mf.kernel(mf.make_rdm1(st[0], mf.mo_occ)); r['restab_dE'] = float(e2 - e); e = e2
+                r['stable_after'] = bool(mf.stability(return_status=True)[2])
+        except Exception as ex: r['stable'] = 'err:' + repr(ex)[:100]
+    r['E'] = float(e)
+    if solvent == 'smd':
+        try: r['E_cds'] = float(mf.with_solvent.e_cds if hasattr(mf.with_solvent,'e_cds') else np.nan)
+        except Exception: pass
+    if mult > 1:
+        s2, _ = mf.spin_square(); r['S2'] = float(s2); r['S2_ideal'] = (mult-1)/2*((mult-1)/2+1)
+        dm = mf.make_rdm1(); S = mf.get_ovlp(); w, v = np.linalg.eigh(S); Sh = (v*np.sqrt(w)) @ v.T
+        sp = np.einsum('ij,ji->i', Sh @ (dm[0]-dm[1]), Sh); lab = mol.ao_labels(fmt=None)
+        r['spin_pop_lowdin'] = [(mol.atom_symbol(a), round(float(sum(sp[i] for i, l in enumerate(lab) if l[0] == a)), 3)) for a in range(mol.natm)]
+    else:
+        r['homo'] = float(mf.mo_energy[mf.mo_occ > 0].max()); r['lumo'] = float(mf.mo_energy[mf.mo_occ == 0].min())
+    r['wall_s'] = round(time.time()-t0, 1); r['threads'] = lib.num_threads(); r['maxrss_GB'] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1e6, 2)
+    json.dump(r, open(jf, 'w'), indent=1); return r
+if __name__ == '__main__':
+    r = run(*sys.argv[1:])
+    print({k: r.get(k) for k in ('name','xc','basis','solvent','nao','E','converged','stable','S2','wall_s','maxrss_GB')}, flush=True)
+#INFO: ******************** input file end ********************
+
+
+System: uname_result(system='Linux', node='devin-box', release='6.8.0-1060-aws', version='#63~22.04.1-Ubuntu SMP Tue Jun 30 02:32:53 UTC 2026', machine='x86_64')  Threads 1
+Python 3.10.12 (main, Aug 31 2026, 10:18:17) [GCC 11.4.0]
+numpy 2.2.6  scipy 1.15.3  h5py 3.16.0
+Date: Sun Dec 13 02:18:42 2026
+PySCF version 2.15.1
+PySCF path  /home/ubuntu/repos/da-detox-qc/.venv/lib/python3.10/site-packages/pyscf
+
+[CONFIG] conf_file None
+[INPUT] verbose = 4
+[INPUT] num. atoms = 19
+[INPUT] num. electrons = 93
+[INPUT] charge = -1
+[INPUT] spin (= nelec alpha-beta = 2S) = 1
+[INPUT] symmetry False subgroup None
+[INPUT] Mole.unit = angstrom
+[INPUT] Symbol           X                Y                Z      unit          X                Y                Z       unit  Magmom
+[INPUT]  1 O      4.800388558106   0.943084488687   0.278412256621 AA    9.071419666316   1.782171395943   0.526122914736 Bohr   0.0
+[INPUT]  2 C      3.900303605417   0.462041765912  -0.447567963405 AA    7.370505616891   0.873132395683  -0.845780872965 Bohr   0.0
+[INPUT]  3 O      4.050758397348  -0.026927604737  -1.587848992349 AA    7.654823967769  -0.050885798144  -3.000599722707 Bohr   0.0
+[INPUT]  4 C      2.501981579102   0.482455699315   0.133912605690 AA    4.728059953209   0.911709138941   0.253058149381 Bohr   0.0
+[INPUT]  5 C      1.449611789166  -0.004075161892  -0.543969542818 AA    2.739369268464  -0.007700939889  -1.027953456031 Bohr   0.0
+[INPUT]  6 C      0.078781313131  -0.047205612071  -0.120935729374 AA    0.148875105551  -0.089205678356  -0.228535407191 Bohr   0.0
+[INPUT]  7 C     -0.340758969566   0.435538343173   1.147346664969 AA   -0.643941126968   0.823048185344   2.168170966725 Bohr   0.0
+[INPUT]  8 C     -1.643278100138   0.392839563232   1.537390296399 AA   -3.105345555756   0.742359185402   2.905246606757 Bohr   0.0
+[INPUT]  9 C     -2.653990078965  -0.144542721888   0.678548915554 AA   -5.015314386557  -0.273146157667   1.282271612517 Bohr   0.0
+[INPUT] 10 O     -3.874128322680  -0.220833118544   0.957867772152 AA   -7.321041501287  -0.417314113282   1.810107752914 Bohr   0.0
+[INPUT] 11 C     -2.205375445863  -0.638824192406  -0.624402353059 AA   -4.167555594523  -1.207202765394  -1.179949438815 Bohr   0.0
+[INPUT] 12 O     -3.149939688884  -1.140413266228  -1.425163393902 AA   -5.952523320888  -2.155068741991  -2.693168497230 Bohr   0.0
+[INPUT] 13 C     -0.882979286448  -0.583051526442  -0.989243179759 AA   -1.668589025051  -1.101807701485  -1.869398680339 Bohr   0.0
+[INPUT] 14 H      2.444380984693   0.915346806491   1.121533847263 AA    4.619210605165   1.729754773263   2.119391810757 Bohr   0.0
+[INPUT] 15 H      1.669687068546  -0.405990692401  -1.527085996996 AA    3.155251273280  -0.767211217760  -2.885774302981 Bohr   0.0
+[INPUT] 16 H      0.402818581435   0.844766458308   1.812195877517 AA    0.761216796799   1.596377245421   3.424553892573 Bohr   0.0
+[INPUT] 17 H     -1.955073104191   0.760993535398   2.502445789418 AA   -3.694552720425   1.438069364467   4.728937183571 Bohr   0.0
+[INPUT] 18 H     -4.006224810897  -1.068645899736  -0.946037362736 AA   -7.570667686032  -2.019448074641  -1.787751519176 Bohr   0.0
+[INPUT] 19 H     -0.586964089312  -0.956556884170  -1.957399511183 AA   -1.109201373754  -1.807630533649  -3.698948992494 Bohr   0.0
+
+nuclear repulsion = 694.561841370564
+number of shells = 203
+number of NR pGTOs = 754
+number of NR cGTOs = 547
+basis = def2-tzvpd
+ecp = {}
+CPU time:         0.47
+
+
+******** <class 'pyscf.df.df_jk.DFUKS'> ********
+method = DFUKS
+initial guess = minao
+damping factor = 0
+level_shift factor = 0
+DIIS = <class 'pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-08
+SCF conv_tol_grad = None
+SCF max_cycles = 120
+direct_scf = False
+chkfile to save SCF result = /home/ubuntu/repos/da-detox-qc/calc/sp/xtb/CA_rad_an/wb97x-d3bj_def2-tzvpd_gas.chk
+max_memory 3000 MB (current use 96 MB)
+number electrons alpha = 47  beta = 46
+XC library pyscf.dft.libxc version 7.1.2
+    S. Lehtola, C. Steigemann, M. J. T. Oliveira, and M. A. L. Marques,  SoftwareX 7, 1–5 (2018)
+XC functionals = wb97x-d3bj
+    N. Mardirossian and M. Head-Gordon,  Phys. Chem. Chem. Phys. 16, 9904–9924 (2014)
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x7a9294e33eb0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x7a9294e327a0>
+small_rho_cutoff = 0
+Set gradient conv threshold to 0.0001
+tot grids = 242240
+******** <class 'pyscf.df.df.DF'> ********
+auxbasis = def2-tzvp-jkfit
+max_memory = 3000
+Create RSH-DF object <pyscf.df.df.DF object at 0x7a9294ea72e0> for omega=0.3
+******** <class 'pyscf.df.df.DF'> ********
+auxbasis = auxmol.basis = def2-tzvp-jkfit
+max_memory = 3000
+Calc dispersion correction with DFTD3.
+Parameters: xc=wb97x, version=d3bj, atm=False
+init E= -650.717266022814
+
+WARN: 3 small eigenvectors of overlap matrix removed because of linear dependency between AOs.
+
+
+  alpha nocc = 47  HOMO = -0.206471279560215  LUMO = -0.0817775462140773
+  beta  nocc = 46  HOMO = -0.271189270274871  LUMO = -0.206471279560215
+
+WARN: HOMO -0.206471279560215 >= LUMO -0.206471279560215
+
+cycle= 1 E= -647.501998327053  delta_E= 3.22  |g|= 1.06  |ddm|= 5.48
+  alpha nocc = 47  HOMO = 0.0436295579398021  LUMO = 0.0817478106844125
+  beta  nocc = 46  HOMO = 0.0188295309867321  LUMO = 0.0439192681036289
+
+WARN: HOMO 0.0436295579398021 >= LUMO 0.0439192681036289
+
+cycle= 2 E= -646.825740203221  delta_E= 0.676  |g|= 1.66  |ddm|= 5.49
+  alpha nocc = 47  HOMO = -0.135843955988499  LUMO = 0.140986357902092
+  beta  nocc = 46  HOMO = -0.135211426642421  LUMO = -0.0107668009604076
+  HOMO = -0.135211426642  LUMO = -0.0107668009604  gap/eV = 3.38631
+cycle= 3 E= -647.92027337906  delta_E= -1.09  |g|= 0.262  |ddm|=  3.3
+  alpha nocc = 47  HOMO = -0.174084180490508  LUMO = 0.123041139762265
+  beta  nocc = 46  HOMO = -0.115746915484181  LUMO = -0.0107676088933175
+  HOMO = -0.115746915484  LUMO = -0.0107676088933  gap/eV = 2.85663
+cycle= 4 E= -647.956408089851  delta_E= -0.0361  |g|= 0.0808  |ddm|= 0.811
+  alpha nocc = 47  HOMO = -0.168988321406633  LUMO = 0.122680009175683
+  beta  nocc = 46  HOMO = -0.157406903649655  LUMO = 0.0184277814433855
+  HOMO = -0.15740690365  LUMO = 0.0184277814434  gap/eV = 4.78471
+cycle= 5 E= -647.960699208929  delta_E= -0.00429  |g|= 0.0386  |ddm|= 0.508
+  alpha nocc = 47  HOMO = -0.16982826500058  LUMO = 0.126041687308875
+  beta  nocc = 46  HOMO = -0.168106687169383  LUMO = 0.029000592647801
+  HOMO = -0.168106687169  LUMO = 0.0290005926478  gap/eV = 5.36356
+cycle= 6 E= -647.961818449132  delta_E= -0.00112  |g|= 0.0211  |ddm|= 0.123
+  alpha nocc = 47  HOMO = -0.172975654378812  LUMO = 0.127637813656846
+  beta  nocc = 46  HOMO = -0.173294934059488  LUMO = 0.0327039202392747
+  HOMO = -0.172975654379  LUMO = 0.0327039202393  gap/eV = 5.59683
+cycle= 7 E= -647.962362647239  delta_E= -0.000544  |g|= 0.011  |ddm|= 0.0598
+  alpha nocc = 47  HOMO = -0.174916327973715  LUMO = 0.128182822042643
+  beta  nocc = 46  HOMO = -0.174811944674287  LUMO = 0.0338640971099551
+  HOMO = -0.174811944674  LUMO = 0.03386409711  gap/eV = 5.67836
+cycle= 8 E= -647.962609940741  delta_E= -0.000247  |g|= 0.00692  |ddm|= 0.0664
+  alpha nocc = 47  HOMO = -0.174751578576929  LUMO = 0.128685144235784
+  beta  nocc = 46  HOMO = -0.174313398992793  LUMO = 0.0349632522828962
+  HOMO = -0.174313398993  LUMO = 0.0349632522829  gap/eV = 5.69471
+cycle= 9 E= -647.96276669007  delta_E= -0.000157  |g|= 0.00349  |ddm|= 0.0511
+  alpha nocc = 47  HOMO = -0.174342338596462  LUMO = 0.128926921921563
+  beta  nocc = 46  HOMO = -0.173796766679714  LUMO = 0.035332135976212
+  HOMO = -0.17379676668  LUMO = 0.0353321359762  gap/eV = 5.69069
+cycle= 10 E= -647.962812970619  delta_E= -4.63e-05  |g|= 0.00252  |ddm|= 0.0184
+  alpha nocc = 47  HOMO = -0.17407952341674  LUMO = 0.128966528342638
+  beta  nocc = 46  HOMO = -0.173589673509232  LUMO = 0.0356292161307543
+  HOMO = -0.173589673509  LUMO = 0.0356292161308  gap/eV = 5.69314
+cycle= 11 E= -647.962836459308  delta_E= -2.35e-05  |g|= 0.00122  |ddm|= 0.0173
+  alpha nocc = 47  HOMO = -0.174211265438749  LUMO = 0.128955815167208
+  beta  nocc = 46  HOMO = -0.173654849571268  LUMO = 0.0356623248595334
+  HOMO = -0.173654849571  LUMO = 0.0356623248595  gap/eV = 5.69581
+cycle= 12 E= -647.962842018957  delta_E= -5.56e-06  |g|= 0.00071  |ddm|= 0.00982
+  alpha nocc = 47  HOMO = -0.174113217947536  LUMO = 0.129018108371637
+  beta  nocc = 46  HOMO = -0.173535091980842  LUMO = 0.035672656367705
+  HOMO = -0.173535091981  LUMO = 0.0356726563677  gap/eV = 5.69283
+cycle= 13 E= -647.962843808265  delta_E= -1.79e-06  |g|= 0.000376  |ddm|= 0.00617
+  alpha nocc = 47  HOMO = -0.174070394422985  LUMO = 0.129016096014107
+  beta  nocc = 46  HOMO = -0.173493071212711  LUMO = 0.0356695766109816
+  HOMO = -0.173493071213  LUMO = 0.035669576611  gap/eV = 5.69161
+cycle= 14 E= -647.96284429484  delta_E= -4.87e-07  |g|= 0.000251  |ddm|= 0.00188
+  alpha nocc = 47  HOMO = -0.174098213664951  LUMO = 0.129030718740067
+  beta  nocc = 46  HOMO = -0.173528723790256  LUMO = 0.0356738893620481
+  HOMO = -0.17352872379  LUMO = 0.035673889362  gap/eV = 5.69269
+cycle= 15 E= -647.962844502873  delta_E= -2.08e-07  |g|= 0.000152  |ddm|= 0.00144
+  alpha nocc = 47  HOMO = -0.174092993650941  LUMO = 0.129034555955951
+  beta  nocc = 46  HOMO = -0.173522797182335  LUMO = 0.0356735512581459
+  HOMO = -0.173522797182  LUMO = 0.0356735512581  gap/eV = 5.69252
+cycle= 16 E= -647.962844546453  delta_E= -4.36e-08  |g|= 0.000118  |ddm|= 0.00063
+  alpha nocc = 47  HOMO = -0.17409237037336  LUMO = 0.129038845625108
+  beta  nocc = 46  HOMO = -0.173526535922828  LUMO = 0.0356795322921784
+  HOMO = -0.173526535923  LUMO = 0.0356795322922  gap/eV = 5.69279
+cycle= 17 E= -647.96284457508  delta_E= -2.86e-08  |g|= 4.71e-05  |ddm|= 0.000676
+  alpha nocc = 47  HOMO = -0.17410050599191  LUMO = 0.129038581948948
+  beta  nocc = 46  HOMO = -0.173535217949492  LUMO = 0.035680349363723
+  HOMO = -0.173535217949  LUMO = 0.0356803493637  gap/eV = 5.69305
+cycle= 18 E= -647.962844581779  delta_E= -6.7e-09  |g|= 3.04e-05  |ddm|= 0.000335
+  alpha nocc = 47  HOMO = -0.174102132536844  LUMO = 0.12903629529627
+  beta  nocc = 46  HOMO = -0.173536232073059  LUMO = 0.035680764148097
+  HOMO = -0.173536232073  LUMO = 0.0356807641481  gap/eV = 5.69308
+Extra cycle  E= -647.962844583887  delta_E= -2.11e-09  |g|= 2.94e-05  |ddm|= 0.000109
+converged SCF energy = -647.962844583887  <S^2> = 0.81436042  2S+1 = 2.0633569

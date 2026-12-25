@@ -1,0 +1,1137 @@
+#INFO: **** input file is /home/ubuntu/repos/da-detox-qc/scripts/gpu_opt.py ****
+"""GPU (gpu4pyscf) DFT geometry optimisation + analytic Hessian + thermochemistry, SMD water throughout.
+  gpu_opt.py NAME [min|ts] [xc=pbe0-d3bj] [basis=def2-svpd] [start_xyz]
+NAME is a species in structures/ (start = xtb.xyz), or LABEL:CHARGE:MULT with start_xyz given.
+Output: calc/gpu_opt/<xc>_<basis>/NAME/{opt.xyz,result.json,hess.npy,modes.npy,log}; failures -> failed.json"""
+import sys, json, time
+import numpy as np
+from common import *
+from pyscf import gto
+from pyscf.geomopt.geometric_solver import optimize
+from pyscf.hessian import thermo
+from gpu4pyscf import dft
+name = sys.argv[1]; kind = sys.argv[2] if len(sys.argv) > 2 else 'min'
+xc = sys.argv[3] if len(sys.argv) > 3 else 'pbe0-d3bj'; basis = sys.argv[4] if len(sys.argv) > 4 else 'def2-svpd'
+if ':' in name:
+    name, q, mult = name.split(':'); q, mult = int(q), int(mult); start = sys.argv[5]
+else:
+    meta = json.load(open(ROOT/'structures'/name/'meta.json')); q, mult = meta['charge'], meta['mult']
+    start = sys.argv[5] if len(sys.argv) > 5 else str(ROOT/'structures'/name/'xtb.xyz')
+wd = ROOT/'calc/gpu_opt'/f'{xc}_{basis}'/name; wd.mkdir(parents=True, exist_ok=True)
+if (wd/'result.json').exists(): print('done', name); sys.exit()
+if (wd/'opt.xyz').exists(): start = str(wd/'opt.xyz')      # restart from checkpointed geometry
+t0 = time.time()
+mol = gto.M(atom=start, basis=basis, charge=q, spin=mult-1, verbose=4, output=str(wd/'log'))
+def make(mol):
+    mf = dft.RKS(mol) if mult == 1 else dft.UKS(mol)
+    if xc == 'pbe0-d3bj': mf.xc = 'pbe0'; mf.disp = 'd3bj'
+    else: mf.xc = xc
+    mf.grids.atom_grid = (75, 302); mf = mf.density_fit().SMD(); mf.with_solvent.solvent = 'water'; mf.conv_tol = 1e-10; mf.max_cycle = 150
+    return mf
+def hess(mf):
+    h = mf.Hessian(); h.auxbasis_response = 2; return h.kernel()
+res = dict(name=name, kind=kind, xc=xc, basis=basis, charge=q, mult=mult, solvent='SMD water')
+mf = make(mol); params = dict(maxsteps=150)
+def cb(env): open(wd/'opt.xyz', 'w').write(env['mol'].tostring('xyz'))
+try:
+    if kind == 'ts':
+        mf.kernel(); H = hess(mf); n = mol.natm; np.savetxt(wd/'h0.txt', H.transpose(0, 2, 1, 3).reshape(3*n, 3*n))
+        params.update(transition=True, hessian=f'file:{wd}/h0.txt', trust=0.05, tmax=0.1)
+    mol_eq = optimize(mf, callback=cb, **params)
+except Exception as e:
+    res.update(status='OPT_FAILED', error=repr(e)[:400], wall_s=round(time.time()-t0)); json.dump(res, open(wd/'failed.json', 'w'), indent=1); print(res); sys.exit(1)
+open(wd/'opt.xyz', 'w').write(mol_eq.tostring('xyz')); mol_eq.output = str(wd/'log'); mol_eq.build()
+mf = make(mol_eq); e = mf.kernel(); t1 = time.time()
+H = hess(mf); np.save(wd/'hess.npy', H)
+fi = thermo.harmonic_analysis(mol_eq, H, imaginary_freq=True)
+fr = np.array([(-abs(x.imag) if abs(x.imag) > 1e-6 else x.real) for x in np.atleast_1d(fi['freq_wavenumber'])]); np.save(wd/'modes.npy', fi['norm_mode'])
+th = thermo.thermo(mf, fi['freq_au'], 298.15, 101325)
+res.update(status='ok', converged=bool(mf.converged), E=float(e), n_imag=int((fr < -20).sum()), freqs_low=[round(float(x), 1) for x in sorted(fr)[:6]],
+           G_tot=float(th['G_tot'][0]), H_tot=float(th['H_tot'][0]), ZPE=float(th['ZPE'][0]), G_corr=float(th['G_tot'][0]-e),
+           wall_opt_s=round(t1-t0), wall_hess_s=round(time.time()-t1), natoms=mol.natm)
+if mult > 1: res['S2'] = float(mf.spin_square()[0])
+json.dump(res, open(wd/'result.json', 'w'), indent=1); print(json.dumps(res))
+#INFO: ******************** input file end ********************
+
+
+System: uname_result(system='Linux', node='devin-box', release='6.8.0-1060-aws', version='#63~22.04.1-Ubuntu SMP Tue Jun 30 02:32:53 UTC 2026', machine='x86_64')  Threads 8
+Python 3.10.12 (main, Aug 31 2026, 10:18:17) [GCC 11.4.0]
+numpy 2.2.6  scipy 1.15.3  h5py 3.16.0
+Date: Sun Dec 13 02:50:46 2026
+PySCF version 2.15.1
+PySCF path  /home/ubuntu/repos/da-detox-qc/.venv/lib/python3.10/site-packages/pyscf/__init__.py
+CUDA Environment
+    CuPy 14.2.0
+    CUDA Path None
+    CUDA Build Version 12090
+    CUDA Driver Version 13000
+    CUDA Runtime Version 12090
+CUDA toolkit
+    cuSolver (11, 7, 5)
+    cuBLAS 120902
+    cuTENSOR None
+Device info
+    Device name b'Tesla T4'
+    Device global memory 14.56 GB
+    CuPy memory fraction 0.9
+    Num. Devices 1
+GPU4PySCF 1.9.3
+GPU4PySCF path  /home/ubuntu/repos/da-detox-qc/.venv/lib/python3.10/site-packages/gpu4pyscf
+
+[CONFIG] conf_file None
+[INPUT] verbose = 4
+[INPUT] num. atoms = 5
+[INPUT] num. electrons = 26
+[INPUT] charge = -1
+[INPUT] spin (= nelec alpha-beta = 2S) = 0
+[INPUT] symmetry False subgroup None
+[INPUT] Mole.unit = angstrom
+[INPUT] Symbol           X                Y                Z      unit          X                Y                Z       unit  Magmom
+[INPUT]  1 C     -0.142570022173  -0.008737005731  -0.004605693635 AA   -0.269418295481  -0.016510547980  -0.008703499583 Bohr   0.0
+[INPUT]  2 S      1.662157802032   0.101669840524   0.053703075642 AA    3.141023021650   0.192128153718   0.101484105011 Bohr   0.0
+[INPUT]  3 H     -0.442086226857  -0.651454317791  -0.834571751618 AA   -0.835421892202  -1.231070243290  -1.577112041857 Bohr   0.0
+[INPUT]  4 H     -0.512832804421  -0.429364932231   0.932196105461 AA   -0.969113548049  -0.811382129408   1.761595333707 Bohr   0.0
+[INPUT]  5 H     -0.564668758581   0.987886415228  -0.146721745851 AA   -1.067069304816   1.866834766960  -0.277263916176 Bohr   0.0
+
+nuclear repulsion = 48.2596979017941
+number of shells = 31
+number of NR pGTOs = 105
+number of NR cGTOs = 71
+basis = def2-svpd
+ecp = {}
+CPU time:         2.82
+Create scanner for <class 'gpu4pyscf.solvent.grad.smd.SMDGradients'>
+Create scanner for <class 'gpu4pyscf.solvent._attach_solvent.SMDDFRKS'>
+
+Geometry optimization cycle 1
+Cartesian coordinates (Angstrom)
+ Atom        New coordinates             dX        dY        dZ
+   C  -0.142570  -0.008737  -0.004606    0.000000  0.000000  0.000000
+   S   1.662158   0.101670   0.053703    0.000000  0.000000  0.000000
+   H  -0.442086  -0.651454  -0.834572    0.000000  0.000000  0.000000
+   H  -0.512833  -0.429365   0.932196    0.000000  0.000000 -0.000000
+   H  -0.564669   0.987886  -0.146722    0.000000 -0.000000  0.000000
+
+WARN: Mole.unit (angstrom) is changed to Bohr
+
+New geometry
+   1 C     -0.142570022173  -0.008737005731  -0.004605693635 AA   -0.269418295481  -0.016510547980  -0.008703499583 Bohr
+   2 S      1.662157802032   0.101669840524   0.053703075642 AA    3.141023021650   0.192128153718   0.101484105011 Bohr
+   3 H     -0.442086226857  -0.651454317791  -0.834571751618 AA   -0.835421892202  -1.231070243290  -1.577112041857 Bohr
+   4 H     -0.512832804421  -0.429364932231   0.932196105461 AA   -0.969113548049  -0.811382129408   1.761595333707 Bohr
+   5 H     -0.564668758581   0.987886415228  -0.146721745851 AA   -1.067069304816   1.866834766960  -0.277263916176 Bohr
+
+
+******** <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+method = SMDDFRKS_Scanner
+initial guess = minao
+damping factor = None
+level_shift factor = None
+DIIS = <class 'gpu4pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-10
+SCF conv_tol_grad = None
+SCF max_cycles = 150
+direct_scf = False
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = pbe0
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x79e1729167a0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x79e172916560>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+<class 'gpu4pyscf.solvent.smd.SMD'> does not have attributes  surface_discretization_method
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 1e-05
+Initial guess from minao
+tot grids = 72448
+CDS correction = 0.002106905478187
+Solvent Energy = -0.00044570608237244
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+init E= -437.664916259537
+  HOMO = -0.262744250104565  LUMO = -0.00790865410805612  gap/eV = 6.93443
+CDS correction = 0.002106905478187
+Solvent Energy = -0.109491921474134
+cycle= 1 E= -437.817473841487  delta_E= -0.153  |g|= 0.39  |ddm|= 2.38
+  HOMO = -0.0763227512765265  LUMO = 0.0540461885644603  gap/eV = 3.54752
+CDS correction = 0.002106905478187
+Solvent Energy = -0.0898089341363737
+cycle= 2 E= -437.792357727838  delta_E= 0.0251  |g|= 0.505  |ddm|= 1.66
+  HOMO = -0.169835221561392  LUMO = 0.0391495689322368  gap/eV = 5.68677
+CDS correction = 0.002106905478187
+Solvent Energy = -0.100451724499158
+cycle= 3 E= -437.88179995781  delta_E= -0.0894  |g|= 0.0185  |ddm|= 0.761
+  HOMO = -0.172059762949758  LUMO = 0.0378528402492239  gap/eV = 5.71201
+CDS correction = 0.002106905478187
+Solvent Energy = -0.100472559974109
+cycle= 4 E= -437.881883025412  delta_E= -8.31e-05  |g|= 0.00784  |ddm|= 0.054
+  HOMO = -0.172967879894164  LUMO = 0.0377980592075033  gap/eV = 5.73523
+CDS correction = 0.002106905478187
+Solvent Energy = -0.100473055131464
+cycle= 5 E= -437.881899909654  delta_E= -1.69e-05  |g|= 0.00161  |ddm|= 0.0113
+  HOMO = -0.173052316336819  LUMO = 0.0377351511333862  gap/eV = 5.73582
+CDS correction = 0.002106905478187
+Solvent Energy = -0.100466028562586
+cycle= 6 E= -437.881900472611  delta_E= -5.63e-07  |g|= 0.000754  |ddm|= 0.00268
+  HOMO = -0.17315341283042  LUMO = 0.0377237039964635  gap/eV = 5.73826
+CDS correction = 0.002106905478187
+Solvent Energy = -0.100478624635781
+cycle= 7 E= -437.881900643411  delta_E= -1.71e-07  |g|= 4.03e-05  |ddm|= 0.00105
+  HOMO = -0.173155884487921  LUMO = 0.0377238566013505  gap/eV = 5.73833
+CDS correction = 0.002106905478187
+Solvent Energy = -0.100478438199817
+cycle= 8 E= -437.881900644058  delta_E= -6.47e-10  |g|= 6.91e-06  |ddm|= 0.000108
+  HOMO = -0.173155800668861  LUMO = 0.0377243687579585  gap/eV = 5.73834
+CDS correction = 0.002106905478187
+Solvent Energy = -0.100478666864084
+cycle= 9 E= -437.881900644081  delta_E= -2.36e-11  |g|= 7.77e-07  |ddm|= 2.51e-05
+converged SCF energy = -437.881900644081
+
+
+******** <class 'gpu4pyscf.grad.rhf.SMDGradients_Scanner'> for <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+unit = Eh/Bohr
+max_memory 4000 MB (current use 1026 MB)
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+--------------- SMDDFRKS_Scanner (+SMD) gradients ---------------
+         x                y                z
+0 C    -0.0068572732    -0.0004342247    -0.0002153590
+1 S    -0.0146579686    -0.0008792233    -0.0004674752
+2 H     0.0069447769     0.0026830384     0.0031724306
+3 H     0.0071945780     0.0018856021    -0.0031904819
+4 H     0.0073747110    -0.0032483059     0.0007103248
+----------------------------------------------
+cycle 1: E = -437.881900644  dE = -437.882  norm(grad) = 0.0214368
+
+Geometry optimization cycle 2
+Cartesian coordinates (Angstrom)
+ Atom        New coordinates             dX        dY        dZ
+   C  -0.125284  -0.007674  -0.004133    0.017286  0.001063  0.000473
+   S   1.710003   0.103971   0.054965    0.047845  0.002301  0.001262
+   H  -0.464358  -0.649770  -0.831256   -0.022272  0.001684  0.003315
+   H  -0.534508  -0.428645   0.926848   -0.021675  0.000720 -0.005348
+   H  -0.585791   0.981754  -0.146924   -0.021122 -0.006133 -0.000202
+New geometry
+   1 C     -0.125283931072  -0.007673612022  -0.004132733902 AA   -0.236752317535  -0.014501025108  -0.007809735220 Bohr
+   2 S      1.710003278473   0.103970886066   0.054965223931 AA    3.231437868422   0.196476499593   0.103869219606 Bohr
+   3 H     -0.464357929905  -0.649770352675  -0.831256298579 AA   -0.877509311290  -1.227888010419  -1.570846743634 Bohr
+   4 H     -0.534508189576  -0.428644954506   0.926848405110 AA   -1.010074089635  -0.810021568694   1.751489644647 Bohr
+   5 H     -0.585791011004   0.981753611697  -0.146924111400 AA   -1.106984577029   1.855245447910  -0.277646331642 Bohr
+
+
+******** <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+method = SMDDFRKS_Scanner
+initial guess = minao
+damping factor = None
+level_shift factor = None
+DIIS = <class 'gpu4pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-10
+SCF conv_tol_grad = None
+SCF max_cycles = 150
+direct_scf = False
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = pbe0
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x79e1729167a0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x79e172916560>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 1e-05
+tot grids = 72448
+CDS correction = 0.002063504799972
+Solvent Energy = -0.0967514962199142
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+init E= -437.856321600734
+  HOMO = -0.177767616948271  LUMO = 0.0366375072336597  gap/eV = 5.83426
+CDS correction = 0.002063504799972
+Solvent Energy = -0.100560059836383
+cycle= 1 E= -437.882779467888  delta_E= -0.0265  |g|= 0.0316  |ddm|= 0.109
+  HOMO = -0.173317925638596  LUMO = 0.0382760424689786  gap/eV = 5.75777
+CDS correction = 0.002063504799972
+Solvent Energy = -0.100507079041398
+cycle= 2 E= -437.882636889973  delta_E= 0.000143  |g|= 0.0396  |ddm|= 0.101
+  HOMO = -0.175161331168782  LUMO = 0.0372573494690316  gap/eV = 5.78021
+CDS correction = 0.002063504799972
+Solvent Energy = -0.100480864593082
+cycle= 3 E= -437.883080003607  delta_E= -0.000443  |g|= 0.00245  |ddm|= 0.0497
+  HOMO = -0.175464148181121  LUMO = 0.0372431261562005  gap/eV = 5.78806
+CDS correction = 0.002063504799972
+Solvent Energy = -0.10049858302758
+cycle= 4 E= -437.88308150759  delta_E= -1.5e-06  |g|= 0.000705  |ddm|= 0.00412
+  HOMO = -0.175326642566302  LUMO = 0.0372458757906547  gap/eV = 5.78439
+CDS correction = 0.002063504799972
+Solvent Energy = -0.100482219576591
+cycle= 5 E= -437.883081646729  delta_E= -1.39e-07  |g|= 0.000185  |ddm|= 0.00119
+  HOMO = -0.175372740745477  LUMO = 0.0372346821149892  gap/eV = 5.78534
+CDS correction = 0.002063504799972
+Solvent Energy = -0.100486180623243
+cycle= 6 E= -437.883081659052  delta_E= -1.23e-08  |g|= 2.35e-05  |ddm|= 0.000366
+  HOMO = -0.175368268242246  LUMO = 0.0372354342772999  gap/eV = 5.78524
+CDS correction = 0.002063504799972
+Solvent Energy = -0.100485286596915
+cycle= 7 E= -437.88308165927  delta_E= -2.18e-10  |g|= 3.51e-06  |ddm|= 4.43e-05
+  HOMO = -0.175367610869732  LUMO = 0.0372356436659379  gap/eV = 5.78523
+CDS correction = 0.002063504799972
+Solvent Energy = -0.100485226982273
+cycle= 8 E= -437.883081659275  delta_E= -4.89e-12  |g|= 4.35e-07  |ddm|= 8.4e-06
+converged SCF energy = -437.883081659275
+
+
+******** <class 'gpu4pyscf.grad.rhf.SMDGradients_Scanner'> for <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+unit = Eh/Bohr
+max_memory 4000 MB (current use 1039 MB)
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+--------------- SMDDFRKS_Scanner (+SMD) gradients ---------------
+         x                y                z
+0 C    -0.0043035244    -0.0002742229    -0.0001292150
+1 S     0.0019951184     0.0001411199     0.0000697053
+2 H     0.0007514862     0.0003354490     0.0004005121
+3 H     0.0007714638     0.0002280445    -0.0004175171
+4 H     0.0007841405    -0.0004246772     0.0000859581
+----------------------------------------------
+cycle 2: E = -437.883081659  dE = -0.00118102  norm(grad) = 0.00500792
+
+Geometry optimization cycle 3
+Cartesian coordinates (Angstrom)
+ Atom        New coordinates             dX        dY        dZ
+   C  -0.121912  -0.007463  -0.004123    0.003372  0.000210  0.000010
+   S   1.709620   0.103116   0.054590   -0.000383 -0.000855 -0.000375
+   H  -0.465774  -0.649515  -0.830970   -0.001416  0.000255  0.000286
+   H  -0.535483  -0.428329   0.926467   -0.000975  0.000316 -0.000381
+   H  -0.586317   0.981514  -0.146978   -0.000526 -0.000239 -0.000054
+New geometry
+   1 C     -0.121912289424  -0.007463243916  -0.004123138017 AA   -0.230380838230  -0.014103487003  -0.007791601626 Bohr
+   2 S      1.709619986061   0.103116055438   0.054590278237 AA    3.230713550739   0.194861103824   0.103160674932 Bohr
+   3 H     -0.465773649668  -0.649514929848  -0.830970102075 AA   -0.880184633911  -1.227405331229  -1.570305910623 Bohr
+   4 H     -0.535483267096  -0.428328892097   0.926466924091 AA   -1.011916719099  -0.809424297302   1.750768749999 Bohr
+   5 H     -0.586316981113   0.981514444473  -0.146978034705 AA   -1.107978516485   1.854793487358  -0.277748231920 Bohr
+
+
+******** <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+method = SMDDFRKS_Scanner
+initial guess = minao
+damping factor = None
+level_shift factor = None
+DIIS = <class 'gpu4pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-10
+SCF conv_tol_grad = None
+SCF max_cycles = 150
+direct_scf = False
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = pbe0
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x79e1729167a0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x79e172916560>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 1e-05
+tot grids = 72448
+CDS correction = 0.002053261575126
+Solvent Energy = -0.100130454784178
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+init E= -437.882279343431
+  HOMO = -0.175336994462977  LUMO = 0.037190125921126  gap/eV = 5.78316
+CDS correction = 0.002053261575126
+Solvent Energy = -0.100455383863837
+cycle= 1 E= -437.883103574165  delta_E= -0.000824  |g|= 0.00201  |ddm|= 0.0113
+  HOMO = -0.175376526079728  LUMO = 0.0372881356251035  gap/eV = 5.78690
+CDS correction = 0.002053261575126
+Solvent Energy = -0.100470188336319
+cycle= 2 E= -437.883102975631  delta_E= 5.99e-07  |g|= 0.00264  |ddm|= 0.00477
+  HOMO = -0.175321037820947  LUMO = 0.0372372083987767  gap/eV = 5.78400
+CDS correction = 0.002053261575126
+Solvent Energy = -0.100454190924425
+cycle= 3 E= -437.883104852949  delta_E= -1.88e-06  |g|= 0.00011  |ddm|= 0.00282
+  HOMO = -0.175331736164642  LUMO = 0.0372299694180678  gap/eV = 5.78410
+CDS correction = 0.002053261575126
+Solvent Energy = -0.100453826384531
+cycle= 4 E= -437.883104856702  delta_E= -3.75e-09  |g|= 3.67e-05  |ddm|= 0.000239
+  HOMO = -0.175330386685607  LUMO = 0.0372297062634114  gap/eV = 5.78405
+CDS correction = 0.002053261575126
+Solvent Energy = -0.100452817385623
+cycle= 5 E= -437.883104857257  delta_E= -5.55e-10  |g|= 5.74e-06  |ddm|= 8.79e-05
+  HOMO = -0.175329686530292  LUMO = 0.0372299202400609  gap/eV = 5.78404
+CDS correction = 0.002053261575126
+Solvent Energy = -0.100452696792027
+cycle= 6 E= -437.883104857275  delta_E= -1.76e-11  |g|= 1.29e-06  |ddm|= 1.8e-05
+converged SCF energy = -437.883104857275
+
+
+******** <class 'gpu4pyscf.grad.rhf.SMDGradients_Scanner'> for <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+unit = Eh/Bohr
+max_memory 4000 MB (current use 1039 MB)
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+--------------- SMDDFRKS_Scanner (+SMD) gradients ---------------
+         x                y                z
+0 C    -0.0018058807    -0.0001111841    -0.0000555640
+1 S     0.0010152920     0.0000796699     0.0000404632
+2 H     0.0002734370     0.0000138324     0.0000055016
+3 H     0.0002635929     0.0000092313     0.0000090662
+4 H     0.0002525346     0.0000142660     0.0000099723
+----------------------------------------------
+cycle 3: E = -437.883104857  dE = -2.3198e-05  norm(grad) = 0.00212701
+
+Geometry optimization cycle 4
+Cartesian coordinates (Angstrom)
+ Atom        New coordinates             dX        dY        dZ
+   C  -0.119189  -0.007316  -0.004188    0.002723  0.000148 -0.000064
+   S   1.708876   0.101641   0.053896   -0.000744 -0.001475 -0.000694
+   H  -0.467168  -0.648851  -0.830258   -0.001395  0.000664  0.000712
+   H  -0.536138  -0.427625   0.925632   -0.000654  0.000704 -0.000835
+   H  -0.586148   0.980918  -0.146999    0.000169 -0.000597 -0.000021
+New geometry
+   1 C     -0.119188824746  -0.007315658504  -0.004187513564 AA   -0.225234235879  -0.013824590994  -0.007913253778 Bohr
+   2 S      1.708875672743   0.101640731721   0.053896151658 AA    3.229307002416   0.192073146054   0.101848965801 Bohr
+   3 H     -0.467168235720  -0.648851125350  -0.830258494742 AA   -0.882820019608  -1.226150922528  -1.568961167655 Bohr
+   4 H     -0.536137578834  -0.427624542801   0.925631673171 AA   -1.013153189083  -0.808093270036   1.749190354516 Bohr
+   5 H     -0.586148444630   0.980917519280  -0.146998609182 AA   -1.107660028691   1.853665462226  -0.277787112047 Bohr
+
+
+******** <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+method = SMDDFRKS_Scanner
+initial guess = minao
+damping factor = None
+level_shift factor = None
+DIIS = <class 'gpu4pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-10
+SCF conv_tol_grad = None
+SCF max_cycles = 150
+direct_scf = False
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = pbe0
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x79e1729167a0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x79e172916560>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 1e-05
+tot grids = 72448
+CDS correction = 0.002044492100922
+Solvent Energy = -0.10041578293398
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+init E= -437.88362866331
+  HOMO = -0.175199493027703  LUMO = 0.0372452130003093  gap/eV = 5.78091
+CDS correction = 0.002044492100922
+Solvent Energy = -0.100429579092647
+cycle= 1 E= -437.883110564679  delta_E= 0.000518  |g|= 0.000876  |ddm|= 0.00951
+  HOMO = -0.175391558319729  LUMO = 0.0372563920793594  gap/eV = 5.78645
+CDS correction = 0.002044492100922
+Solvent Energy = -0.10044387880395
+cycle= 2 E= -437.883110579505  delta_E= -1.48e-08  |g|= 0.000971  |ddm|= 0.00237
+  HOMO = -0.175274096826177  LUMO = 0.0372543087898581  gap/eV = 5.78319
+CDS correction = 0.002044492100922
+Solvent Energy = -0.100430221661664
+cycle= 3 E= -437.883110844921  delta_E= -2.65e-07  |g|= 0.000103  |ddm|= 0.00121
+  HOMO = -0.175277873934001  LUMO = 0.0372536278603794  gap/eV = 5.78328
+CDS correction = 0.002044492100922
+Solvent Energy = -0.100430669112488
+cycle= 4 E= -437.88311084793  delta_E= -3.01e-09  |g|= 4.27e-05  |ddm|= 0.000211
+  HOMO = -0.175281294382365  LUMO = 0.037252156110355  gap/eV = 5.78333
+CDS correction = 0.002044492100922
+Solvent Energy = -0.10043034387119
+cycle= 5 E= -437.883110848487  delta_E= -5.57e-10  |g|= 1.58e-05  |ddm|= 8.99e-05
+  HOMO = -0.175278171981957  LUMO = 0.0372528744312077  gap/eV = 5.78326
+CDS correction = 0.002044492100922
+Solvent Energy = -0.100429980764783
+cycle= 6 E= -437.883110848566  delta_E= -7.87e-11  |g|= 1.58e-06  |ddm|= 2.35e-05
+converged SCF energy = -437.883110848566
+
+
+******** <class 'gpu4pyscf.grad.rhf.SMDGradients_Scanner'> for <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+unit = Eh/Bohr
+max_memory 4000 MB (current use 1039 MB)
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+--------------- SMDDFRKS_Scanner (+SMD) gradients ---------------
+         x                y                z
+0 C     0.0000259679     0.0000025782     0.0000015287
+1 S     0.0000040388     0.0000178999     0.0000084369
+2 H    -0.0000002356    -0.0000119894    -0.0000138381
+3 H    -0.0000097493    -0.0000132083     0.0000135829
+4 H    -0.0000207047     0.0000106884    -0.0000003423
+----------------------------------------------
+cycle 4: E = -437.883110849  dE = -5.99129e-06  norm(grad) = 4.92297e-05
+
+Geometry optimization cycle 5
+Cartesian coordinates (Angstrom)
+ Atom        New coordinates             dX        dY        dZ
+   C  -0.119193  -0.007332  -0.004268   -0.000005 -0.000017 -0.000080
+   S   1.708901   0.100872   0.053529    0.000025 -0.000769 -0.000367
+   H  -0.467542  -0.648752  -0.830240   -0.000374  0.000099  0.000019
+   H  -0.536154  -0.427409   0.925620   -0.000016  0.000215 -0.000011
+   H  -0.585742   0.981071  -0.147057    0.000406  0.000153 -0.000058
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+
+
+******** <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+method = SMDDFRKS_Scanner
+initial guess = minao
+damping factor = None
+level_shift factor = None
+DIIS = <class 'gpu4pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-10
+SCF conv_tol_grad = None
+SCF max_cycles = 150
+direct_scf = False
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = pbe0
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x79e1729167a0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x79e172916560>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 1e-05
+tot grids = 72448
+CDS correction = 0.002044491147966
+Solvent Energy = -0.100440480266073
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+init E= -437.883161359744
+  HOMO = -0.175273231220353  LUMO = 0.0372550702168658  gap/eV = 5.78319
+CDS correction = 0.002044491147966
+Solvent Energy = -0.10043008262779
+cycle= 1 E= -437.883110890298  delta_E= 5.05e-05  |g|= 7.73e-05  |ddm|= 0.000752
+  HOMO = -0.175279835681165  LUMO = 0.0372521523915317  gap/eV = 5.78329
+CDS correction = 0.002044491147966
+Solvent Energy = -0.100430129280448
+cycle= 2 E= -437.883110891816  delta_E= -1.52e-09  |g|= 6.78e-05  |ddm|= 0.000238
+  HOMO = -0.175276757507393  LUMO = 0.0372542965118169  gap/eV = 5.78326
+CDS correction = 0.002044491147966
+Solvent Energy = -0.100430180259673
+cycle= 3 E= -437.883110893058  delta_E= -1.24e-09  |g|= 1.71e-05  |ddm|= 9.95e-05
+  HOMO = -0.17527659512099  LUMO = 0.0372540436768603  gap/eV = 5.78325
+CDS correction = 0.002044491147966
+Solvent Energy = -0.100430128711481
+cycle= 4 E= -437.883110893148  delta_E= -8.99e-11  |g|= 3.74e-06  |ddm|= 2.5e-05
+converged SCF energy = -437.883110893148
+
+
+******** <class 'gpu4pyscf.grad.rhf.SMDGradients_Scanner'> for <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+unit = Eh/Bohr
+max_memory 4000 MB (current use 1039 MB)
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+--------------- SMDDFRKS_Scanner (+SMD) gradients ---------------
+         x                y                z
+0 C     0.0000149001     0.0000009308     0.0000018233
+1 S    -0.0000068990     0.0000168614     0.0000074885
+2 H     0.0000063246    -0.0000025163    -0.0000021044
+3 H    -0.0000023138    -0.0000067117     0.0000004404
+4 H    -0.0000126129    -0.0000025315     0.0000016588
+----------------------------------------------
+cycle 5: E = -437.883110893  dE = -4.45816e-08  norm(grad) = 2.97286e-05
+
+
+******** <class 'gpu4pyscf.solvent._attach_solvent.SMDDFRKS'> ********
+method = SMDDFRKS
+initial guess = minao
+damping factor = None
+level_shift factor = None
+DIIS = <class 'gpu4pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-10
+SCF conv_tol_grad = None
+SCF max_cycles = 150
+direct_scf = False
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = pbe0
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x79e1729167a0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x79e172916560>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 1e-05
+Initial guess from minao
+tot grids = 72448
+CDS correction = 0.002044491147966
+Solvent Energy = -0.000447422707537016
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+init E= -437.627767015859
+  HOMO = -0.26358146826807  LUMO = -0.0130158786985387  gap/eV = 6.81824
+CDS correction = 0.002044491147966
+Solvent Energy = -0.109890855557483
+cycle= 1 E= -437.82098723978  delta_E= -0.193  |g|= 0.382  |ddm|= 2.36
+  HOMO = -0.0797845164024123  LUMO = 0.0531615173055409  gap/eV = 3.61765
+CDS correction = 0.002044491147966
+Solvent Energy = -0.0895326850482493
+cycle= 2 E= -437.798371559941  delta_E= 0.0226  |g|= 0.49  |ddm|=  1.6
+  HOMO = -0.171881068855997  LUMO = 0.0387624755113385  gap/eV = 5.73190
+CDS correction = 0.002044491147966
+Solvent Energy = -0.100416889597166
+cycle= 3 E= -437.883017354581  delta_E= -0.0846  |g|= 0.0179  |ddm|= 0.731
+  HOMO = -0.174195242435382  LUMO = 0.037369882952885  gap/eV = 5.75698
+CDS correction = 0.002044491147966
+Solvent Energy = -0.100414702852798
+cycle= 4 E= -437.883093485054  delta_E= -7.61e-05  |g|= 0.00782  |ddm|= 0.0493
+  HOMO = -0.175092804736498  LUMO = 0.0373343632631632  gap/eV = 5.78044
+CDS correction = 0.002044491147966
+Solvent Energy = -0.100424160531535
+cycle= 5 E= -437.883109891855  delta_E= -1.64e-05  |g|= 0.00188  |ddm|= 0.0106
+  HOMO = -0.175171603095572  LUMO = 0.0372646673669936  gap/eV = 5.78069
+CDS correction = 0.002044491147966
+Solvent Energy = -0.100418131476239
+cycle= 6 E= -437.883110729427  delta_E= -8.38e-07  |g|= 0.000726  |ddm|= 0.00295
+  HOMO = -0.175273530917538  LUMO = 0.037253413166273  gap/eV = 5.78315
+CDS correction = 0.002044491147966
+Solvent Energy = -0.10043010524326
+cycle= 7 E= -437.883110892369  delta_E= -1.63e-07  |g|= 4.44e-05  |ddm|= 0.00101
+  HOMO = -0.175276763242876  LUMO = 0.0372534893935292  gap/eV = 5.78324
+CDS correction = 0.002044491147966
+Solvent Energy = -0.100429907115337
+cycle= 8 E= -437.883110893126  delta_E= -7.57e-10  |g|= 7.28e-06  |ddm|= 0.000115
+  HOMO = -0.17527672920037  LUMO = 0.0372540683345839  gap/eV = 5.78326
+CDS correction = 0.002044491147966
+Solvent Energy = -0.100430136120923
+cycle= 9 E= -437.883110893153  delta_E= -2.64e-11  |g|= 7.11e-07  |ddm|= 2.61e-05
+converged SCF energy = -437.883110893153
+
+
+******** <class 'gpu4pyscf.solvent.hessian.smd.SMDHessian'> for <class 'gpu4pyscf.solvent._attach_solvent.SMDDFRKS'> ********
+Max_memory 4000 MB (current use 1042 MB)
+Solving CPHF equation for atoms [0:5]
+Secondary grids defined for CPHF in Hessian
+tot grids = 21504
+krylov cycle 0, r = 2.071e-01, 12 equations
+Secondary grids defined for CPHF in Hessian
+krylov cycle 1, r = 4.126e-02, 12 equations
+Secondary grids defined for CPHF in Hessian
+krylov cycle 2, r = 6.380e-03, 12 equations
+Secondary grids defined for CPHF in Hessian
+krylov cycle 3, r = 4.354e-04, 10 equations
+Secondary grids defined for CPHF in Hessian
+krylov cycle 4, r = 2.554e-05, 1 equations
+Secondary grids defined for CPHF in Hessian
+krylov cycle 5, r = 0.000e+00, 0 equations
+krylov space size 62
+Secondary grids defined for CPHF in Hessian
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+
+WARN: DFTD3 does not support analytical Hessian, using finite difference
+
+New geometry
+   1 C     -0.119188138016  -0.007332161463  -0.004267967156 AA   -0.225232938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119198721561  -0.007332161463  -0.004267967156 AA   -0.225252938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007326869691  -0.004267967156 AA   -0.225242938148  -0.013845777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007337453235  -0.004267967156 AA   -0.225242938148  -0.013865777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004262675384 AA   -0.225242938148  -0.013855777066  -0.008055289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004273258928 AA   -0.225242938148  -0.013855777066  -0.008075289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708906398682   0.100872191135   0.053529422884 AA    3.229365066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708895815138   0.100872191135   0.053529422884 AA    3.229345066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100877482907   0.053529422884 AA    3.229355066026   0.190630814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100866899362   0.053529422884 AA    3.229355066026   0.190610814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053534714656 AA    3.229355066026   0.190620814829   0.101165948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053524131111 AA    3.229355066026   0.190620814829   0.101145948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467536977406  -0.648751648654  -0.830239584747 AA   -0.883516840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467547560950  -0.648751648654  -0.830239584747 AA   -0.883536840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648746356882  -0.830239584747 AA   -0.883526840404  -1.225952938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648756940426  -0.830239584747 AA   -0.883526840404  -1.225972938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830234292975 AA   -0.883526840404  -1.225962938815  -1.568915432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830244876519 AA   -0.883526840404  -1.225962938815  -1.568935432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536148653446  -0.427409256229   0.925620192827 AA   -1.013174117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536159236990  -0.427409256229   0.925620192827 AA   -1.013194117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427403964457   0.925620192827 AA   -1.013184117067  -0.807676437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427414548001   0.925620192827 AA   -1.013184117067  -0.807696437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925625484599 AA   -1.013184117067  -0.807686437377   1.749178659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925614901055 AA   -1.013184117067  -0.807686437377   1.749158659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585737177198   0.981070572764  -0.147056821923 AA   -1.106882845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585747760742   0.981070572764  -0.147056821923 AA   -1.106902845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981075864536  -0.147056821923 AA   -1.106892845880   1.853964691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981065280992  -0.147056821923 AA   -1.106892845880   1.853944691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147051530151 AA   -1.106892845880   1.853954691395  -0.277887118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147062113695 AA   -1.106892845880   1.853954691395  -0.277907118183 Bohr
+New geometry
+   1 C     -0.119140512067  -0.007332161463  -0.004267967156 AA   -0.225142938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119246347510  -0.007332161463  -0.004267967156 AA   -0.225342938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007279243742  -0.004267967156 AA   -0.225242938148  -0.013755777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007385079184  -0.004267967156 AA   -0.225242938148  -0.013955777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004215049435 AA   -0.225242938148  -0.013855777066  -0.007965289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004320884877 AA   -0.225242938148  -0.013855777066  -0.008165289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708954024631   0.100872191135   0.053529422884 AA    3.229455066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708848189189   0.100872191135   0.053529422884 AA    3.229255066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100925108856   0.053529422884 AA    3.229355066026   0.190720814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100819273413   0.053529422884 AA    3.229355066026   0.190520814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053582340605 AA    3.229355066026   0.190620814829   0.101255948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053476505162 AA    3.229355066026   0.190620814829   0.101055948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467489351457  -0.648751648654  -0.830239584747 AA   -0.883426840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467595186899  -0.648751648654  -0.830239584747 AA   -0.883626840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648698730933  -0.830239584747 AA   -0.883526840404  -1.225862938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648804566375  -0.830239584747 AA   -0.883526840404  -1.226062938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830186667026 AA   -0.883526840404  -1.225962938815  -1.568825432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830292502468 AA   -0.883526840404  -1.225962938815  -1.569025432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536101027497  -0.427409256229   0.925620192827 AA   -1.013084117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536206862939  -0.427409256229   0.925620192827 AA   -1.013284117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427356338508   0.925620192827 AA   -1.013184117067  -0.807586437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427462173950   0.925620192827 AA   -1.013184117067  -0.807786437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925673110548 AA   -1.013184117067  -0.807686437377   1.749268659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925567275106 AA   -1.013184117067  -0.807686437377   1.749068659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147056821923 AA   -1.106892845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585689551249   0.981070572764  -0.147056821923 AA   -1.106792845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585795386691   0.981070572764  -0.147056821923 AA   -1.106992845880   1.853954691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981123490485  -0.147056821923 AA   -1.106892845880   1.854054691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981017655043  -0.147056821923 AA   -1.106892845880   1.853854691395  -0.277897118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147003904202 AA   -1.106892845880   1.853954691395  -0.277797118183 Bohr
+New geometry
+   1 C     -0.119193429788  -0.007332161463  -0.004267967156 AA   -0.225242938148  -0.013855777066  -0.008065289033 Bohr
+   2 S      1.708901106910   0.100872191135   0.053529422884 AA    3.229355066026   0.190620814829   0.101155948856 Bohr
+   3 H     -0.467542269178  -0.648751648654  -0.830239584747 AA   -0.883526840404  -1.225962938815  -1.568925432945 Bohr
+   4 H     -0.536153945218  -0.427409256229   0.925620192827 AA   -1.013184117067  -0.807686437377   1.749168659810 Bohr
+   5 H     -0.585742468970   0.981070572764  -0.147109739644 AA   -1.106892845880   1.853954691395  -0.277997118183 Bohr
+harmonic_analysis: Hessian symmetrized, max |H - H^T| = 5.14e-11 Eh/bohr^2

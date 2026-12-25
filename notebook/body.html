@@ -1,0 +1,276 @@
+<div id="root"></div>
+<script type="text/jsx">
+const D = data;
+const f1 = (x) => (x === null || x === undefined || x === "" || Number.isNaN(x) ? "–" : Number(x).toFixed(1));
+const f2 = (x) => (x === null || x === undefined ? "–" : Number(x).toFixed(2));
+const classes = [
+  ["R1", "1. DAQ + NAC / thiolate addition"], ["R2", "2. Aminochrome + cysteine / thiolate"], ["R3", "3. DAQ + ascorbate reduction"],
+  ["R4", "4. Semiquinone H-atom transfer"], ["R5", "5. Aminochrome + DHLA"], ["R6", "6. DOPAL + cysteine"],
+  ["R7", "7. DOPAL + carnosine / lysine model"], ["R8", "8. DAQ cyclisation"], ["C_", "Counter-screen: reoxidation"], ["X_", "Solvation / pKa checks"],
+];
+const cls = (id) => (classes.find((c) => id.startsWith(c[0])) || ["", "Other"])[1];
+const Svg = ({ s, w }) => <div className="rounded-md overflow-hidden bg-white" style={{ width: w || 230 }} dangerouslySetInnerHTML={{ __html: s }} />;
+const H = ({ children }) => <Text size={18} weight="semibold" className="mt-6 mb-1 block">{children}</Text>;
+const P = ({ children }) => <Text size={13} className="text-secondary block mb-3">{children}</Text>;
+
+function Reactions() {
+  const [c, setC] = useState("all");
+  const opts = [{ value: "all", label: "All reaction classes" }, ...classes.map((x) => ({ value: x[1], label: x[1] }))];
+  const rows = D.reactions.filter((r) => c === "all" || cls(r.id) === c);
+  const inc = D.incomplete.filter((r) => c === "all" || cls(r.id) === c);
+  const series = { dG0_PBE0: { label: "PBE0-D3BJ", color: chartColors[0] }, dG0_wB97X: { label: "ωB97X-D3BJ", color: chartColors[1] } };
+  const nonH = rows.filter((r) => r.nH === 0);
+  return (
+    <div>
+      <P>ΔG(aq, 1 M, 298 K) = E(gas, DFT/def2-TZVPD) + ΔG(solv, SMD, PBE0-D3BJ/def2-SVPD) + G(RRHO, GFN2-xTB) + standard-state term, on GFN2-xTB/ALPB geometries. Reactions that release or consume H+ use an absolute proton solvation free energy of −265.9 kcal/mol and are far less reliable (see the solvation tab).</P>
+      <div className="flex items-center gap-3 mb-3"><SimpleSelect options={opts} value={c} onValueChange={setC} /><Text size={12} className="text-secondary">{rows.length} completed, {inc.length} waiting for single points</Text></div>
+      <Text size={13} weight="medium" className="block mb-1">Standard free energy by functional, reactions with no net proton change (kcal/mol)</Text>
+      <ChartContainer config={series} style={{ height: 300, width: "100%" }}>
+        <BarChart data={nonH}>
+          <ChartGrid /><ChartXAxis dataKey="id" angle={-35} textAnchor="end" height={70} interval={0} /><ChartYAxis title="ΔG° (kcal/mol)" />
+          <ChartTooltip content={<ChartTooltipContent />} /><ChartLegend content={<ChartLegendContent />} />
+          <ChartBar dataKey="dG0_PBE0" /><ChartBar dataKey="dG0_wB97X" />
+        </BarChart>
+      </ChartContainer>
+      <Table stickyFirstColumn>
+        <TableHeader><TableRow>
+          <TableHead>ID</TableHead><TableHead>Reaction</TableHead><TableHead>ΔE gas PBE0</TableHead><TableHead>ΔE gas ωB97X</TableHead><TableHead>ΔΔG solv</TableHead><TableHead>ΔG RRHO</TableHead>
+          <TableHead>ΔG° PBE0</TableHead><TableHead>ΔG° ωB97X</TableHead><TableHead>Functional spread</TableHead><TableHead>H+</TableHead><TableHead>ΔG pH 7.4</TableHead><TableHead>ΔG pH 5</TableHead>
+        </TableRow></TableHeader>
+        <TableBody>
+          {rows.map((r) => (
+            <TableRow key={r.id}>
+              <TableCell><MonoChip>{r.id}</MonoChip></TableCell><TableCell>{r.description}</TableCell>
+              <TableCell>{f1(r.dE_gas_PBE0)}</TableCell><TableCell>{f1(r.dE_gas_wB97X)}</TableCell><TableCell>{f1(r.ddGsolv)}</TableCell><TableCell>{f1(r.dG_rrho_xtb)}</TableCell>
+              <TableCell>{f1(r.dG0_PBE0)}</TableCell><TableCell>{f1(r.dG0_wB97X)}</TableCell><TableCell>{f1(r.xc_spread)}</TableCell><TableCell>{r.nH}</TableCell>
+              <TableCell className={r.dG_pH7p4_mean < 0 ? "text-green" : "text-red"}>{f1(r.dG_pH7p4_mean)}</TableCell><TableCell>{f1(r.dG_pH5_mean)}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      {inc.length > 0 && (<div>
+        <H>Fully DFT free energies (GPU optimised geometries + DFT frequencies)</H>
+        <P>ΔG° from PBE0-D3BJ/def2-SVPD/SMD-water optimised structures with analytic-Hessian quasi-RRHO thermal corrections, no xTB input. Listed once every species in a reaction has a GPU minimum with no imaginary frequency. Smaller basis than the composite table, so differences mix basis-set, geometry and thermal-correction effects.</P>
+        <Table><TableHeader><TableRow><TableHead>ID</TableHead><TableHead>Reaction</TableHead><TableHead>ΔE(SMD)</TableHead><TableHead>ΔG° (pH 0)</TableHead><TableHead>ΔG° (pH 7.4)</TableHead><TableHead>Composite PBE0</TableHead><TableHead>Composite ωB97X</TableHead></TableRow></TableHeader>
+          <TableBody>{(D.gpu_rx || []).map((r) => (<TableRow key={r.id}><TableCell><MonoChip>{r.id}</MonoChip></TableCell><TableCell>{r.description}</TableCell><TableCell>{f1(r.dE)}</TableCell><TableCell>{f1(r.dG0)}</TableCell><TableCell>{f1(r.dG74)}</TableCell><TableCell>{f1(r.sp_PBE0)}</TableCell><TableCell>{f1(r.sp_wB97X)}</TableCell></TableRow>))}</TableBody></Table>
+        {(D.gpu_rx || []).length === 0 && <Text size={12} className="text-secondary block mt-1">None complete yet.</Text>}
+        <H>Not finished yet</H>
+        <Table><TableHeader><TableRow><TableHead>ID</TableHead><TableHead>Reaction</TableHead><TableHead>Species still missing DFT energies</TableHead></TableRow></TableHeader>
+          <TableBody>{inc.map((r) => (<TableRow key={r.id}><TableCell><MonoChip>{r.id}</MonoChip></TableCell><TableCell>{r.description}</TableCell><TableCell>{r.missing.join(", ") || "all energies present; waiting for analysis"}</TableCell></TableRow>))}</TableBody>
+        </Table></div>)}
+    </div>
+  );
+}
+
+function Structures() {
+  const [q, setQ] = useState("");
+  const rows = D.species.filter((s) => (s.name + " " + s.note + " " + s.smiles).toLowerCase().includes(q.toLowerCase()));
+  return (
+    <div>
+      <P>Each species: SMILES → RDKit ETKDG conformers → GFN2-xTB/ALPB(water) optimisation → connectivity and stereochemistry re-perceived from the optimised geometry and compared with the input → xTB Hessian. Charge and multiplicity are set explicitly per microstate.</P>
+      <div className="mb-3 max-w-[320px]"><Input placeholder="Filter by name, note or SMILES" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+        {rows.map((s) => (
+          <CardContent key={s.name}><CardBody>
+            <Svg s={s.svg} />
+            <div className="flex items-center gap-2 mt-2 flex-wrap"><Text size={13} weight="semibold">{s.name}</Text>
+              <Badge>{"q " + (s.charge > 0 ? "+" : "") + s.charge}</Badge><Badge>{s.mult === 1 ? "singlet" : s.mult === 2 ? "doublet" : "mult " + s.mult}</Badge></div>
+            <Text size={12} className="text-secondary block">{s.note}</Text>
+            <Text size={11} className="text-secondary block mt-1">{s.formula} · {s.inchikey}</Text>
+            <Text size={11} className={(s.status === "ok" ? "text-green" : "text-red") + " block"}>
+              {s.status === "ok" ? `verified · ${s.nconf ?? "cluster"} conformers · lowest mode ${f1(s.min_freq)} cm⁻¹ · ${s.n_sp}/4 DFT energies` : s.status}</Text>
+          </CardBody></CardContent>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Radicals() {
+  const [xc, setXc] = useState("pbe0-d3bj");
+  const rows = D.spin.filter((s) => s.xc === xc);
+  return (
+    <div>
+      <P>Löwdin atomic spin populations from unrestricted DFT/def2-TZVPD (gas phase, xTB geometry). Circle area grows with the population on each heavy atom; orange is α (positive), blue is β (negative). ⟨S²⟩ should be 0.75 for a doublet.</P>
+      <SegmentedControl value={xc} onValueChange={setXc}><SegmentedControlItem value="pbe0-d3bj">PBE0-D3BJ</SegmentedControlItem><SegmentedControlItem value="wb97x-d3bj">ωB97X-D3BJ</SegmentedControlItem></SegmentedControl>
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 mt-3">
+        {rows.map((s) => (
+          <CardContent key={s.name}><CardBody>
+            {s.svg ? <Svg s={s.svg} /> : <Text size={12} className="text-secondary">no map (atom order differs)</Text>}
+            <Text size={13} weight="semibold" className="block mt-2">{s.name}</Text>
+            <Text size={12} className={(Math.abs(s.S2 - 0.75) > 0.05 ? "text-orange" : "text-secondary") + " block"}>⟨S²⟩ = {f2(s.S2)}</Text>
+            <Text size={12} className="text-secondary block">{s.top.map((t) => `${t[0]} ${f2(t[1])}`).join(" · ")}</Text>
+          </CardBody></CardContent>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Validation() {
+  const V = D.validation || {}, N = D.network || {}, A = D.aimnet || {};
+  const T = ({ head, rows }) => (<Table><TableHeader><TableRow>{head.map((h) => <TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader>
+    <TableBody>{rows.map((r, i) => (<TableRow key={i}>{r.map((c, j) => <TableCell key={j}>{c}</TableCell>)}</TableRow>))}</TableBody></Table>);
+  const e = (x) => (x === undefined || x === null ? "–" : Number(x).toExponential(1));
+  const ex = V.experiment || {}, rc = V.regiochemistry_computed || {};
+  return (
+    <div>
+      <H>Barriers at four levels on identical geometries</H>
+      <P>Geometries and thermal corrections from PBE0-D3BJ/def2-SVPD/SMD; single points in SMD water. "From complex" is relative to the encounter complex (thiolate) or reactive conformer (cyclisation). "Separated" is relative to dopamine quinone + methylthiolate at 1 M each; a negative value means no free-energy barrier above the separated ions in this model, and the ion-pair binding it rests on changes by 9 kcal/mol between levels, so it is not a reliable number.</P>
+      <T head={["Reaction", "Level", "ΔE‡", "ΔG‡ from complex", "ΔG rxn from complex", "ΔG complexation (1 M)", "ΔG‡ separated (1 M)"]}
+         rows={(V.barriers || []).flatMap((b) => Object.entries(b.levels).map(([l, d]) => [b.reaction, l, f1(d.dE_act), f1(d.dG_act_complex), f1(d.dG_rxn_complex), f1(d.dG_complexation_1M), f1(d.dG_act_separated_1M)]))} />
+      <H>Against experiment</H>
+      {ex.cyclisation && <T head={["Quantity", "Experiment", "Computed", "Agreement"]} rows={[
+        ["Cyclisation ΔG‡, free amine", `${ex.cyclisation.dG_act_intrinsic_free_amine} (from k = ${ex.cyclisation.k_s} s⁻¹ at pH 7.4 = ${ex.cyclisation.dG_act_apparent}, minus ${ex.cyclisation.amine_deprotonation_at_pH7p4} for an assumed amine pKa of ${ex.cyclisation.pKa_amine_assumed})`, (V.barriers || []).filter((b) => b.ts === "R8_TS").map((b) => `${f1(b.levels["pbe0-d3bj/def2-svpd"].dG_act_complex)} (PBE0/SVPD), ${f1((b.levels["wb97x-d3bj/def2-tzvpd"] || {}).dG_act_complex)} (ωB97X/TZVPD)`).join(""), "ωB97X-D/TZVPD agrees; working level is about 6 too low"],
+        ["Thiol vs cyclisation", `Cys ${ex.relative_rates_pH7p4.Cys}×, GSH ${ex.relative_rates_pH7p4.GSH}× faster than cyclisation`, "Thiolate barrier from complex 4–6 vs cyclisation 16; no barrier above separated ions", "trend reproduced"],
+        ["Lysine vs thiol", `Lys ${ex.relative_rates_pH7p4.Lys}× cyclisation`, `Amine Michael adduct ${f1(rc.amine_vs_thiolate_adduct_dG["MeNH2 C6"])} vs thiolate adduct ${f1(rc.amine_vs_thiolate_adduct_dG["MeS- C5"])}`, "trend reproduced (thermodynamics only; no amine barrier yet)"],
+        ["Regiochemistry", "5-S 83 : 2-S 16 : 6-S 1 (cysteinyl-dopamine)", `Thiolate ΔG‡: C2 below C5 by about 2; final thioether ΔG C5 ${f1(rc["final_thioether_dG (MeSH)"].C5)}, C6 ${f1(rc["final_thioether_dG (MeSH)"].C6)}, C2 ${f1(rc["final_thioether_dG (MeSH)"].C2)}; thiyl-radical adduct C2 ${f1(rc.thiyl_radical_adduct_dG.C2)}, C5 ${f1(rc.thiyl_radical_adduct_dG.C5)}, C6 ${f1(rc.thiyl_radical_adduct_dG.C6)}`, "NOT reproduced by direct-addition kinetics; product stability favours C5; radical adducts disfavour C6 but put C2 below C5"],
+        ["Cysteine complex decay", `k = ${ex.cysteine.k_decomp_s} s⁻¹ (ΔG‡ ${ex.cysteine.dG_act_from_complex})`, "C5 C–S formation from complex 5.8 (ωB97X/TZVPD)", "the measured step is slower than C–S bond formation alone; likely a later proton transfer, not modelled"],
+        ["Adduct oxidisability", ex.adduct_oxidisability, `Adduct + DAQ → adduct quinone + DA: 5-S-Me ${f1(rc.adduct_reoxidation_by_DAQ_dG["5-S-Me"])}, 5-S-NAC ${f1(rc.adduct_reoxidation_by_DAQ_dG["5-S-NAC"])}, 6-NHMe ${f1(rc.adduct_reoxidation_by_DAQ_dG["6-NHMe"])}`, "thiol adducts: computed sign disagrees with experiment; amine adduct strongly reoxidisable"],
+      ]} />}
+      <P>Sources: {Object.values(ex).map((x) => x.source).filter(Boolean).join("; ")}.</P>
+      <H>AIMNet2-NSE benchmark (gas-phase reaction energies, same geometries)</H>
+      <T head={["Comparison", "n", "MAE", "RMSE", "Max", "Mean signed"]} rows={Object.entries(A.stats || {}).map(([k, s]) => [k, s.n, s.mae, s.rmse, s.max, s.mean_signed])} />
+      <H>Reaction network: where dopamine quinone goes</H>
+      <P>Rate constants are anchored to measurements where they exist; computed free energies are used only for semiquinone interception, O₂ reoxidation and adduct reoxidation, as upper-bound rate estimates. Pools: GSH varied, Cys 50 µM, ascorbate 1 mM, protein Cys 100 µM, protein Lys 5 mM (assumed).</P>
+      <T head={["pH", "GSH (M)", "Half-life (s)", "GSH adduct", "Cys adduct", "Ascorbate reduction", "Protein Cys", "Protein Lys", "Cyclisation"]}
+         rows={(N.branching || []).map((b) => [b.pH, b.GSH_M, e(b.t_half_s), e(b.GSH), e(b.Cys), e(b.Asc), e(b.ProtCys), e(b.ProtLys), e(b.cyc)])} />
+      <H>Semiquinone fates (estimated)</H>
+      <T head={["Partner", "ΔG (kcal/mol)", "k upper bound (M⁻¹ s⁻¹)", "Concentration (M)", "Pseudo-first-order rate (s⁻¹)"]} rows={Object.entries(N.semiquinone_fates || {}).map(([k, d]) => [k, f1(d.dG), e(d.k_est), e(d.conc_M), e(d.rate_s)])} />
+      <H>Reoxidation of products by dopamine quinone</H>
+      <T head={["Reaction", "ΔG", "K", "k upper bound (M⁻¹ s⁻¹)"]} rows={Object.entries(N.reoxidation || {}).map(([k, d]) => [(D.reactions.find((r) => r.id === k) || {}).description || k, f1(d.dG), e(d.K), e(d.k_est)])} />
+      <H>Model parameters and sources</H>
+      <T head={["Parameter", "Value", "Source"]} rows={Object.entries(N.parameters || {}).map(([k, d]) => [k, typeof d.value === "object" ? JSON.stringify(d.value) : String(d.value), d.source])} />
+    </div>
+  );
+}
+
+function Barriers() {
+  return (
+    <div>
+      <H>GPU DFT transition states (PBE0-D3BJ/def2-SVPD, SMD water)</H>
+      <P>Saddle point optimised with geomeTRIC from the xTB saddle geometry using an initial analytic Hessian, then an analytic Hessian at the converged geometry. A barrier counts as validated only with exactly one imaginary frequency. Reactant-side and product-side minima are DFT optimisations of the two downhill endpoints found with xTB; where finished, they are replaced by minima reached after displacing the DFT saddle point ±0.3 Å along its imaginary mode (a DFT-level connectivity check; a full intrinsic reaction coordinate has not been run).</P>
+      <Table><TableHeader><TableRow><TableHead>Reaction</TableHead><TableHead>TS</TableHead><TableHead>Reactant side</TableHead><TableHead>Product side</TableHead><TableHead>Imaginary modes</TableHead><TableHead>ν‡ (cm⁻¹)</TableHead><TableHead>ΔE‡</TableHead><TableHead>ΔG‡</TableHead><TableHead>ΔG rxn</TableHead><TableHead>xTB ΔG‡</TableHead><TableHead>xTB ΔG rxn</TableHead><TableHead>Forming bond R / TS / P (Å)</TableHead><TableHead>Bracketed</TableHead><TableHead>Endpoints from</TableHead></TableRow></TableHeader>
+        <TableBody>{D.gpu_barriers.map((b) => (<TableRow key={b.family}><TableCell>{b.description}</TableCell>
+          {["TS", "rev", "fwd"].map((k) => <TableCell key={k} className={b.status[k] === "done" ? "text-green" : b.status[k] === "failed" ? "text-red" : "text-secondary"}>{b.status[k]}</TableCell>)}
+          <TableCell>{b.ts_n_imag ?? "–"}</TableCell><TableCell>{f1(b.ts_imag)}</TableCell><TableCell>{f1(b.dE_act)}</TableCell><TableCell>{f1(b.dG_act)}</TableCell><TableCell>{f1(b.dG_rxn)}</TableCell><TableCell>{f1(b.xtb_dG_act)}</TableCell><TableCell>{f1(b.xtb_dG_rxn)}</TableCell><TableCell>{b.d_ts ? `${f2(b.d_reac)} / ${f2(b.d_ts)} / ${f2(b.d_prod)}` : "–"}</TableCell><TableCell className={b.connected ? "text-green" : "text-secondary"}>{b.connected === undefined ? "–" : b.connected ? "yes" : "no"}</TableCell><TableCell>{b.endpoints ?? "–"}</TableCell></TableRow>))}</TableBody></Table>
+      <Text size={12} className="text-secondary block mt-1">Energies in kcal/mol, relative to the reactant-side minimum, defined for DFT and xTB alike as the endpoint with the longer forming bond (a pre-reactive complex for the thiolate additions). "Bracketed" means one imaginary mode, both endpoints true minima, and the forming-bond length at the saddle point lies between the two endpoints.</Text>
+      <H>Thiolate addition on one free-energy scale</H>
+      <P>All C5, C6 and C2 stationary points have the same atoms (dopamine quinone + methylthiolate), so their DFT free energies are directly comparable. Zero is the most stable structure found. The separated-reactant row uses continuum solvation for two oppositely charged ions and is the least reliable number here.</P>
+      <Table><TableHeader><TableRow><TableHead>Structure</TableHead><TableHead>Site</TableHead><TableHead>Origin</TableHead><TableHead>Imaginary modes</TableHead><TableHead>S–C (Å)</TableHead><TableHead>ΔE</TableHead><TableHead>ΔG</TableHead></TableRow></TableHeader>
+        <TableBody>{(D.profile || []).map((p) => (<TableRow key={p.name}><TableCell>{p.name}</TableCell><TableCell>{p.site}</TableCell><TableCell>{p.origin}</TableCell><TableCell>{p.n_imag}</TableCell><TableCell>{p.d ?? "–"}</TableCell><TableCell>{f1(p.dE)}</TableCell><TableCell>{f1(p.dG)}</TableCell></TableRow>))}</TableBody></Table>
+      {(D.scans || []).map((s) => (<div key={s.name}><H>Relaxed scan: {s.name}</H>
+        <P>Constrained optimisations at fixed distance between atoms {s.atoms.join(" and ")}, each started from the previous point; electronic energies only (no thermal correction), loose gradient criteria.</P>
+        <Table><TableHeader><TableRow><TableHead>Distance (Å)</TableHead><TableHead>ΔE (kcal/mol)</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
+          <TableBody>{s.points.map((p) => (<TableRow key={p.d}><TableCell>{p.d}</TableCell><TableCell>{f1(p.dE_kcal)}</TableCell><TableCell>{p.status}</TableCell></TableRow>))}</TableBody></Table></div>))}
+      <H>All GPU jobs</H>
+      <Table><TableHeader><TableRow><TableHead>Job</TableHead><TableHead>Type</TableHead><TableHead>Atoms</TableHead><TableHead>Status</TableHead><TableHead>E (Eh)</TableHead><TableHead>G (Eh)</TableHead><TableHead>Lowest modes (cm⁻¹)</TableHead><TableHead>Optimisation (s)</TableHead><TableHead>Hessian (s)</TableHead></TableRow></TableHeader>
+        <TableBody>{D.gpu.map((g, i) => (<TableRow key={i}><TableCell>{g.name}{({"result_grid99-590.json": " (99,590 grid)", "failed_strict.json": " (strict criteria, retried loose)", "result_imag.json": " (first pass, saddle point; displaced and re-optimised)", "result_firstpass_imag.json": " (first pass, saddle point; displaced and re-optimised)"})[g.file] || ""}</TableCell><TableCell>{g.kind}</TableCell><TableCell>{g.natoms ?? "–"}</TableCell>
+          <TableCell className={g.status === "ok" ? "text-green" : "text-red"}>{g.status}{g.error ? ": " + g.error.slice(0, 80) : ""}</TableCell><TableCell>{g.E ? g.E.toFixed(6) : "–"}</TableCell><TableCell>{g.G_tot ? g.G_tot.toFixed(6) : "–"}</TableCell>
+          <TableCell>{(g.freqs_low || []).slice(0, 3).join(", ")}</TableCell><TableCell>{g.wall_opt_s ?? g.wall_s ?? "–"}</TableCell><TableCell>{g.wall_hess_s ?? "–"}</TableCell></TableRow>))}</TableBody></Table>
+      <H>Exploratory GFN2-xTB saddle points</H>
+      <P>Relaxed scan → Sella saddle optimisation → xTB Hessian → downhill endpoint optimisation. Semi-empirical values, shown for comparison only. A row is usable only if it has one imaginary mode and its two endpoints are the bonded adduct and the separated complex.</P>
+      <Table><TableHeader><TableRow><TableHead>Label</TableHead><TableHead>Forming bond at TS (Å)</TableHead><TableHead>Endpoints (Å)</TableHead><TableHead>ν‡ (cm⁻¹)</TableHead><TableHead>ΔE‡</TableHead><TableHead>ΔG‡</TableHead><TableHead>ΔG rxn</TableHead><TableHead>Check</TableHead></TableRow></TableHeader>
+        <TableBody>{D.ts_xtb.map((t) => (<TableRow key={t.label}><TableCell>{t.label}</TableCell><TableCell>{f2(t.ts_dist)}</TableCell><TableCell>{f2(t.end_short)} / {f2(t.end_long)}</TableCell><TableCell>{f1(t.ts_imag1)}</TableCell><TableCell>{f1(t.dE_act_kcal)}</TableCell><TableCell>{f1(t.dG_act_kcal)}</TableCell><TableCell>{f1(t.dG_rxn_kcal)}</TableCell><TableCell className={t.verdict.startsWith("one") ? "text-green" : "text-red"}>{t.verdict}</TableCell></TableRow>))}</TableBody></Table>
+      <H>Thermal free-energy correction: DFT versus GFN2-xTB</H>
+      <P>G − E at 298 K from the GPU DFT Hessian (PBE0-D3BJ/def2-SVPD/SMD) against the GFN2-xTB/ALPB value used in the reaction table. The quasi-RRHO column treats modes below about 50 cm⁻¹ as free rotors (Grimme), as xTB does; DFT barriers and DFT reaction free energies use it. The difference is the error the xTB correction puts into each species.</P>
+      <Table><TableHeader><TableRow><TableHead>Species</TableHead><TableHead>Atoms</TableHead><TableHead>DFT harmonic</TableHead><TableHead>DFT quasi-RRHO</TableHead><TableHead>xTB (kcal/mol)</TableHead><TableHead>DFT quasi-RRHO − xTB</TableHead></TableRow></TableHeader>
+        <TableBody>{(D.thermal || []).map((t) => (<TableRow key={t.name}><TableCell>{t.name}{t.loose ? " (loose gradient criterion)" : ""}</TableCell><TableCell>{t.natoms}</TableCell><TableCell>{f2(t.dft)}</TableCell><TableCell>{f2(t.dftq)}</TableCell><TableCell>{f2(t.xtb)}</TableCell><TableCell className={Math.abs(t.diff) > 1 ? "text-orange" : ""}>{f2(t.diff)}</TableCell></TableRow>))}</TableBody></Table>
+    </div>
+  );
+}
+
+function Solvation() {
+  const ref = { X_MeSH_pKa: 14.1, X_MeSH_pKa_3w: 14.1, X_NAC_pKa: 13.0, X_Cys_pKa: 11.3 };
+  const rows = D.reactions.filter((r) => r.nH !== 0);
+  return (
+    <div>
+      <P>Deprotonation free energies at pH 0 from the continuum model, with and without three explicit waters, against experimental pKa values where one is listed (ΔG° = 1.364 × pKa). The gap is the error to expect in any reaction here that changes the number of protons.</P>
+      <Table><TableHeader><TableRow><TableHead>ID</TableHead><TableHead>Reaction</TableHead><TableHead>ΔG° PBE0</TableHead><TableHead>ΔG° ωB97X</TableHead><TableHead>Experiment</TableHead><TableHead>Error (mean)</TableHead></TableRow></TableHeader>
+        <TableBody>{rows.map((r) => { const m = (r.dG0_PBE0 + r.dG0_wB97X) / 2; const e = ref[r.id]; return (
+          <TableRow key={r.id}><TableCell><MonoChip>{r.id}</MonoChip></TableCell><TableCell>{r.description}</TableCell><TableCell>{f1(r.dG0_PBE0)}</TableCell><TableCell>{f1(r.dG0_wB97X)}</TableCell><TableCell>{e ? f1(e) : "–"}</TableCell>
+            <TableCell className={e ? (Math.abs(m - e) > 5 ? "text-red" : "text-orange") : ""}>{e ? f1(m - e) : "–"}</TableCell></TableRow>); })}</TableBody></Table>
+    </div>
+  );
+}
+
+function Resources() {
+  const R = D.resources;
+  const by = {};
+  D.jobs.forEach((j) => { const k = `${j.xc} / ${j.basis} / ${j.solvent}`; (by[k] = by[k] || []).push(j); });
+  const pts = D.jobs.filter((j) => j.basis === "def2-tzvpd").map((j) => ({ nao: j.nao, wall: j.wall, xc: j.xc }));
+  return (
+    <div>
+      <StatsRow>
+        <StatCard label="DFT single points finished"><StatCardValue>{R.sp_jobs}</StatCardValue></StatCard>
+        <StatCard label="CPU core-hours, single points"><StatCardValue>{R.sp_cpu_core_h}</StatCardValue></StatCard>
+        <StatCard label="GPU hours, finished jobs"><StatCardValue>{R.gpu_h}</StatCardValue></StatCard>
+        <StatCard label="Project disk (MB), of which results"><StatCardValue>{R.disk_mb} / {R.disk_calc_mb}</StatCardValue></StatCard>
+      </StatsRow>
+      <P>VM: 8 CPU cores, 31 GB RAM, one Tesla T4 (16 GB). Single points run one thread each, at most 7–8 at once, started only when free RAM allows. Devin quota (ACU) consumption is not readable from inside the VM and is not reported here.</P>
+      <Text size={13} weight="medium" className="block mb-1">Wall time of def2-TZVPD gas-phase single points against basis-set size</Text>
+      <ChartContainer config={{ a: { label: "PBE0-D3BJ", color: chartColors[0] }, b: { label: "ωB97X-D3BJ", color: chartColors[1] } }} style={{ height: 280, width: "100%" }}>
+        <ScatterChart>
+          <ChartGrid /><ChartXAxis type="number" dataKey="nao" name="basis functions" title="basis functions" /><ChartYAxis type="number" dataKey="wall" name="wall s" title="wall time (s)" />
+          <ChartTooltip content={<ChartTooltipContent />} />
+          <Scatter name="PBE0-D3BJ" data={pts.filter((p) => p.xc === "pbe0-d3bj")} fill={chartColors[0]} />
+          <Scatter name="ωB97X-D3BJ" data={pts.filter((p) => p.xc !== "pbe0-d3bj")} fill={chartColors[1]} />
+        </ScatterChart>
+      </ChartContainer>
+      <Table><TableHeader><TableRow><TableHead>Level</TableHead><TableHead>Jobs</TableHead><TableHead>Not converged</TableHead><TableHead>Mean wall (s)</TableHead><TableHead>Max wall (s)</TableHead></TableRow></TableHeader>
+        <TableBody>{Object.entries(by).map(([k, v]) => (<TableRow key={k}><TableCell>{k}</TableCell><TableCell>{v.length}</TableCell><TableCell>{v.filter((j) => !j.converged).length}</TableCell>
+          <TableCell>{f1(v.reduce((a, j) => a + (j.wall || 0), 0) / v.length)}</TableCell><TableCell>{f1(Math.max(...v.map((j) => j.wall || 0)))}</TableCell></TableRow>))}</TableBody></Table>
+    </div>
+  );
+}
+
+function Failures() {
+  const R = D.resources;
+  return (
+    <div>
+      <P>Everything that failed or was abandoned is kept on disk and listed here.</P>
+      <Table><TableHeader><TableRow><TableHead>Item</TableHead><TableHead>What happened</TableHead></TableRow></TableHeader>
+        <TableBody>
+          {D.failed.map((f) => (<TableRow key={f.name}><TableCell>{f.name}</TableCell><TableCell>{f.status}: {f.note}</TableCell></TableRow>))}
+          {R.sp_unconverged.map((f) => (<TableRow key={f}><TableCell>{f}</TableCell><TableCell>SCF not converged</TableCell></TableRow>))}
+          {R.sched_nonzero.map((f, i) => (<TableRow key={i}><TableCell>{f}</TableCell><TableCell>single-point job exited with an error</TableCell></TableRow>))}
+          {D.gpu.filter((g) => g.status !== "ok").map((g) => (<TableRow key={g.name}><TableCell>GPU job {g.name}</TableCell><TableCell>{g.status}: {g.error}</TableCell></TableRow>))}
+          <TableRow><TableCell>CPU DFT saddle search (cyclisation)</TableCell><TableCell>PySCF + Sella, 26 gradients at 40–76 s each without a geometry step; stopped, replaced by the GPU workflow</TableCell></TableRow>
+          <TableRow><TableCell>Explicit-water species from disconnected SMILES</TableCell><TableCell>Conformer builder produced no valid conformer; replaced by the water-placement script</TableCell></TableRow>
+          <TableRow><TableCell>Urate radical, first melatonin radical SMILES</TableCell><TableCell>RDKit could not kekulise the structure; urate radical dropped, melatonin radical rewritten</TableCell></TableRow>
+          <TableRow><TableCell>ORCA</TableCell><TableCell>Not installed: no legitimate download path from this VM; PySCF used throughout</TableCell></TableRow>
+        </TableBody></Table>
+    </div>
+  );
+}
+
+function Report() {
+  const ok = D.species.filter((s) => s.status === "ok").length;
+  return (
+    <PageLayout title="Intercepting reactive dopamine metabolites: computational lab notebook" subtitle={`Live record of the quantum-chemistry pilot. Regenerated from the result files on ${D.generated}; calculations are still running.`} themeToggle>
+      <BannerCard>Interim and incomplete. xTB geometries and thermal corrections, two DFT functionals, implicit water. Numbers involving a net proton change, and all xTB barriers, are not reliable enough to rank protectants.</BannerCard>
+      <StatsRow>
+        <StatCard label="Species verified"><StatCardValue>{ok} / {D.species.length}</StatCardValue></StatCard>
+        <StatCard label="DFT single points"><StatCardValue>{D.jobs.length}</StatCardValue></StatCard>
+        <StatCard label="Reactions with free energies"><StatCardValue>{D.reactions.length} / {D.reactions.length + D.incomplete.length}</StatCardValue></StatCard>
+        <StatCard label="GPU opt + frequency jobs"><StatCardValue>{D.gpu.filter((g) => g.status === "ok" && g.file === "result.json").length}</StatCardValue></StatCard>
+      </StatsRow>
+      <TabsRoot defaultValue="journal">
+        <TabsList><Tab value="journal">Journal</Tab><Tab value="structures">Structures</Tab><Tab value="reactions">Reaction energies</Tab><Tab value="radicals">Radical spin maps</Tab><Tab value="barriers">Barriers</Tab><Tab value="valid">Validation and network</Tab><Tab value="solv">Solvation check</Tab><Tab value="fail">Failures</Tab><Tab value="res">Resources</Tab></TabsList>
+        <TabsPanel value="journal"><div className="mt-3">{D.journal.map((j, i) => (
+          <div key={i} className="flex gap-4 py-3 border-b border-primary"><Text size={12} className="text-secondary w-[56px] shrink-0">{j.t}</Text><div><Text size={14} weight="semibold" className="block">{j.title}</Text><Text size={13} className="text-secondary block">{j.text}</Text></div></div>))}</div></TabsPanel>
+        <TabsPanel value="structures"><div className="mt-3"><Structures /></div></TabsPanel>
+        <TabsPanel value="reactions"><div className="mt-3"><Reactions /></div></TabsPanel>
+        <TabsPanel value="radicals"><div className="mt-3"><Radicals /></div></TabsPanel>
+        <TabsPanel value="barriers"><div className="mt-3"><Barriers /></div></TabsPanel>
+        <TabsPanel value="valid"><div className="mt-3"><Validation /></div></TabsPanel>
+        <TabsPanel value="solv"><div className="mt-3"><Solvation /></div></TabsPanel>
+        <TabsPanel value="fail"><div className="mt-3"><Failures /></div></TabsPanel>
+        <TabsPanel value="res"><div className="mt-3"><Resources /></div></TabsPanel>
+      </TabsRoot>
+      <Footnote>Source: result files under da-detox-qc (structures/, calc/, results/, logs/). Methods: GFN2-xTB 6.7.1, PySCF 2.15.1, GPU4PySCF 1.9.3. No experimental data were generated.</Footnote>
+    </PageLayout>
+  );
+}
+render(<Report />);
+</script>

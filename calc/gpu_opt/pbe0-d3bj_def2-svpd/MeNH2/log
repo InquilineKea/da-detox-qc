@@ -1,0 +1,1479 @@
+#INFO: **** input file is /home/ubuntu/repos/da-detox-qc/scripts/gpu_opt.py ****
+"""GPU (gpu4pyscf) DFT geometry optimisation + analytic Hessian + thermochemistry, SMD water throughout.
+  gpu_opt.py NAME [min|ts] [xc=pbe0-d3bj] [basis=def2-svpd] [start_xyz]
+NAME is a species in structures/ (start = xtb.xyz), or LABEL:CHARGE:MULT with start_xyz given.
+Output: calc/gpu_opt/<xc>_<basis>/NAME/{opt.xyz,result.json,hess.npy,modes.npy,log}; failures -> failed.json"""
+import sys, json, time
+import numpy as np
+from common import *
+from pyscf import gto
+from pyscf.geomopt.geometric_solver import optimize
+from pyscf.hessian import thermo
+from gpu4pyscf import dft
+name = sys.argv[1]; kind = sys.argv[2] if len(sys.argv) > 2 else 'min'
+xc = sys.argv[3] if len(sys.argv) > 3 else 'pbe0-d3bj'; basis = sys.argv[4] if len(sys.argv) > 4 else 'def2-svpd'
+if ':' in name:
+    name, q, mult = name.split(':'); q, mult = int(q), int(mult); start = sys.argv[5]
+else:
+    meta = json.load(open(ROOT/'structures'/name/'meta.json')); q, mult = meta['charge'], meta['mult']
+    start = sys.argv[5] if len(sys.argv) > 5 else str(ROOT/'structures'/name/'xtb.xyz')
+wd = ROOT/'calc/gpu_opt'/f'{xc}_{basis}'/name; wd.mkdir(parents=True, exist_ok=True)
+if (wd/'result.json').exists(): print('done', name); sys.exit()
+if (wd/'opt.xyz').exists(): start = str(wd/'opt.xyz')      # restart from checkpointed geometry
+t0 = time.time()
+mol = gto.M(atom=start, basis=basis, charge=q, spin=mult-1, verbose=4, output=str(wd/'log'))
+def make(mol):
+    mf = dft.RKS(mol) if mult == 1 else dft.UKS(mol)
+    if xc == 'pbe0-d3bj': mf.xc = 'pbe0'; mf.disp = 'd3bj'
+    else: mf.xc = xc
+    mf.grids.atom_grid = (75, 302); mf = mf.density_fit().SMD(); mf.with_solvent.solvent = 'water'; mf.conv_tol = 1e-10; mf.max_cycle = 150
+    return mf
+def hess(mf):
+    h = mf.Hessian(); h.auxbasis_response = 2; return h.kernel()
+res = dict(name=name, kind=kind, xc=xc, basis=basis, charge=q, mult=mult, solvent='SMD water')
+mf = make(mol); params = dict(maxsteps=150, convergence_drms=1e-2, convergence_dmax=2e-2)
+def cb(env): open(wd/'opt.xyz', 'w').write(env['mol'].tostring('xyz'))
+try:
+    if kind == 'ts':
+        mf.kernel(); H = hess(mf); n = mol.natm; np.savetxt(wd/'h0.txt', H.transpose(0, 2, 1, 3).reshape(3*n, 3*n))
+        params.update(transition=True, hessian=f'file:{wd}/h0.txt', trust=0.05, tmax=0.1)
+    mol_eq = optimize(mf, callback=cb, **params)
+except Exception as e:
+    res.update(status='OPT_FAILED', error=repr(e)[:400], wall_s=round(time.time()-t0)); json.dump(res, open(wd/'failed.json', 'w'), indent=1); print(res); sys.exit(1)
+open(wd/'opt.xyz', 'w').write(mol_eq.tostring('xyz')); mol_eq.output = str(wd/'log'); mol_eq.build()
+mf = make(mol_eq); e = mf.kernel(); t1 = time.time()
+H = hess(mf); np.save(wd/'hess.npy', H)
+fi = thermo.harmonic_analysis(mol_eq, H, imaginary_freq=True)
+fr = np.array([(-abs(x.imag) if abs(x.imag) > 1e-6 else x.real) for x in np.atleast_1d(fi['freq_wavenumber'])]); np.save(wd/'modes.npy', fi['norm_mode'])
+th = thermo.thermo(mf, fi['freq_au'], 298.15, 101325)
+res.update(status='ok', converged=bool(mf.converged), E=float(e), n_imag=int((fr < -20).sum()), freqs_low=[round(float(x), 1) for x in sorted(fr)[:6]],
+           G_tot=float(th['G_tot'][0]), H_tot=float(th['H_tot'][0]), ZPE=float(th['ZPE'][0]), G_corr=float(th['G_tot'][0]-e),
+           wall_opt_s=round(t1-t0), wall_hess_s=round(time.time()-t1), natoms=mol.natm)
+if mult > 1: res['S2'] = float(mf.spin_square()[0])
+json.dump(res, open(wd/'result.json', 'w'), indent=1); print(json.dumps(res))
+#INFO: ******************** input file end ********************
+
+
+System: uname_result(system='Linux', node='devin-box', release='6.8.0-1060-aws', version='#63~22.04.1-Ubuntu SMP Tue Jun 30 02:32:53 UTC 2026', machine='x86_64')  Threads 8
+Python 3.10.12 (main, Aug 31 2026, 10:18:17) [GCC 11.4.0]
+numpy 2.2.6  scipy 1.15.3  h5py 3.16.0
+Date: Sun Dec 13 03:02:26 2026
+PySCF version 2.15.1
+PySCF path  /home/ubuntu/repos/da-detox-qc/.venv/lib/python3.10/site-packages/pyscf/__init__.py
+CUDA Environment
+    CuPy 14.2.0
+    CUDA Path None
+    CUDA Build Version 12090
+    CUDA Driver Version 13000
+    CUDA Runtime Version 12090
+CUDA toolkit
+    cuSolver (11, 7, 5)
+    cuBLAS 120902
+    cuTENSOR None
+Device info
+    Device name b'Tesla T4'
+    Device global memory 14.56 GB
+    CuPy memory fraction 0.9
+    Num. Devices 1
+GPU4PySCF 1.9.3
+GPU4PySCF path  /home/ubuntu/repos/da-detox-qc/.venv/lib/python3.10/site-packages/gpu4pyscf
+
+[CONFIG] conf_file None
+[INPUT] verbose = 4
+[INPUT] num. atoms = 7
+[INPUT] num. electrons = 18
+[INPUT] charge = 0
+[INPUT] spin (= nelec alpha-beta = 2S) = 0
+[INPUT] symmetry False subgroup None
+[INPUT] Mole.unit = angstrom
+[INPUT] Symbol           X                Y                Z      unit          X                Y                Z       unit  Magmom
+[INPUT]  1 C     -0.564277279325   0.096654625728  -0.020044226121 AA   -1.066329516239   0.182650771299  -0.037878097747 Bohr   0.0
+[INPUT]  2 N      0.851923667904  -0.091471713737  -0.302967733537 AA    1.609902411374  -0.172856487107  -0.572526040966 Bohr   0.0
+[INPUT]  3 H     -1.135528028627  -0.618266592622  -0.610471706775 AA   -2.145836980872  -1.168354532023  -1.153624332601 Bohr   0.0
+[INPUT]  4 H     -0.850222678914   1.101927564854  -0.326121189814 AA   -1.606688008041   2.082341306682  -0.616279732165 Bohr   0.0
+[INPUT]  5 H     -0.833543071161  -0.033399950302   1.037551830391 AA   -1.575168117523  -0.063116758645   1.960688799479 Bohr   0.0
+[INPUT]  6 H      1.134184672114  -1.023515777672  -0.019231038529 AA    2.143298404976  -1.934164503971  -0.036341395911 Bohr   0.0
+[INPUT]  7 H      1.397462718008   0.568071843750   0.241284054386 AA    2.640821806325   1.073500203764   0.455960781014 Bohr   0.0
+
+nuclear repulsion = 42.1481251522067
+number of shells = 36
+number of NR pGTOs = 110
+number of NR cGTOs = 80
+basis = def2-svpd
+ecp = {}
+CPU time:         2.41
+Create scanner for <class 'gpu4pyscf.solvent.grad.smd.SMDGradients'>
+Create scanner for <class 'gpu4pyscf.solvent._attach_solvent.SMDDFRKS'>
+
+Geometry optimization cycle 1
+Cartesian coordinates (Angstrom)
+ Atom        New coordinates             dX        dY        dZ
+   C  -0.564277   0.096655  -0.020044    0.000000  0.000000  0.000000
+   N   0.851924  -0.091472  -0.302968    0.000000  0.000000  0.000000
+   H  -1.135528  -0.618267  -0.610472    0.000000  0.000000  0.000000
+   H  -0.850223   1.101928  -0.326121    0.000000  0.000000  0.000000
+   H  -0.833543  -0.033400   1.037552    0.000000  0.000000  0.000000
+   H   1.134185  -1.023516  -0.019231    0.000000  0.000000  0.000000
+   H   1.397463   0.568072   0.241284    0.000000  0.000000  0.000000
+
+WARN: Mole.unit (angstrom) is changed to Bohr
+
+New geometry
+   1 C     -0.564277279325   0.096654625728  -0.020044226121 AA   -1.066329516239   0.182650771299  -0.037878097747 Bohr
+   2 N      0.851923667904  -0.091471713737  -0.302967733537 AA    1.609902411374  -0.172856487107  -0.572526040966 Bohr
+   3 H     -1.135528028627  -0.618266592622  -0.610471706775 AA   -2.145836980872  -1.168354532023  -1.153624332601 Bohr
+   4 H     -0.850222678914   1.101927564854  -0.326121189814 AA   -1.606688008041   2.082341306682  -0.616279732165 Bohr
+   5 H     -0.833543071161  -0.033399950302   1.037551830391 AA   -1.575168117523  -0.063116758645   1.960688799479 Bohr
+   6 H      1.134184672114  -1.023515777672  -0.019231038529 AA    2.143298404976  -1.934164503971  -0.036341395911 Bohr
+   7 H      1.397462718008   0.568071843750   0.241284054386 AA    2.640821806325   1.073500203764   0.455960781014 Bohr
+
+
+******** <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+method = SMDDFRKS_Scanner
+initial guess = minao
+damping factor = None
+level_shift factor = None
+DIIS = <class 'gpu4pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-10
+SCF conv_tol_grad = None
+SCF max_cycles = 150
+direct_scf = False
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = pbe0
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x7309bdd167a0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x7309bdd16560>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+<class 'gpu4pyscf.solvent.smd.SMD'> does not have attributes  surface_discretization_method
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 1e-05
+Initial guess from minao
+tot grids = 102400
+CDS correction = 0.001548752113392
+Solvent Energy = -0.000552029181967654
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+init E= -95.6580522393009
+  HOMO = -0.286788963127152  LUMO = 0.013537987594705  gap/eV = 8.17231
+CDS correction = 0.001548752113392
+Solvent Energy = -0.0102644993754637
+cycle= 1 E= -95.665684528102  delta_E= -0.00763  |g|= 0.284  |ddm|=  2.7
+  HOMO = -0.190202865693001  LUMO = 0.0494183878529319  gap/eV = 6.52043
+CDS correction = 0.001548752113392
+Solvent Energy = -0.0063670844445134
+cycle= 2 E= -95.6577241600494  delta_E= 0.00796  |g|= 0.353  |ddm|= 2.27
+  HOMO = -0.252670233804278  LUMO = 0.0410293478187219  gap/eV = 7.99197
+CDS correction = 0.001548752113392
+Solvent Energy = -0.00837266225357263
+cycle= 3 E= -95.6859187710926  delta_E= -0.0282  |g|= 0.0268  |ddm|= 1.09
+  HOMO = -0.251968775954849  LUMO = 0.0405924725878226  gap/eV = 7.96100
+CDS correction = 0.001548752113392
+Solvent Energy = -0.00851524484276422
+cycle= 4 E= -95.68605471812  delta_E= -0.000136  |g|= 0.0107  |ddm|= 0.0696
+  HOMO = -0.252414462386797  LUMO = 0.0407663966531802  gap/eV = 7.97786
+CDS correction = 0.001548752113392
+Solvent Energy = -0.00857087770524341
+cycle= 5 E= -95.6860804944766  delta_E= -2.58e-05  |g|= 0.0025  |ddm|= 0.018
+  HOMO = -0.252535148345089  LUMO = 0.0407141570240738  gap/eV = 7.97972
+CDS correction = 0.001548752113392
+Solvent Energy = -0.00858943947583336
+cycle= 6 E= -95.6860822474628  delta_E= -1.75e-06  |g|= 0.00022  |ddm|= 0.0164
+  HOMO = -0.252555050818125  LUMO = 0.0407179651248171  gap/eV = 7.98037
+CDS correction = 0.001548752113392
+Solvent Energy = -0.00859924497007423
+cycle= 7 E= -95.6860822758758  delta_E= -2.84e-08  |g|= 3.24e-05  |ddm|= 0.00374
+  HOMO = -0.252554735020994  LUMO = 0.0407188475200573  gap/eV = 7.98038
+CDS correction = 0.001548752113392
+Solvent Energy = -0.00860012156774592
+cycle= 8 E= -95.6860822764825  delta_E= -6.07e-10  |g|= 4.49e-06  |ddm|= 0.000593
+  HOMO = -0.252554365886115  LUMO = 0.040719020601881  gap/eV = 7.98038
+CDS correction = 0.001548752113392
+Solvent Energy = -0.00860028187292205
+cycle= 9 E= -95.686082276493  delta_E= -1.05e-11  |g|= 6.11e-07  |ddm|= 6e-05
+converged SCF energy = -95.686082276493
+
+
+******** <class 'gpu4pyscf.grad.rhf.SMDGradients_Scanner'> for <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+unit = Eh/Bohr
+max_memory 4000 MB (current use 986 MB)
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+--------------- SMDDFRKS_Scanner (+SMD) gradients ---------------
+         x                y                z
+0 C    -0.0097761036     0.0015503532     0.0004733069
+1 N     0.0024644178    -0.0007383020     0.0020631724
+2 H     0.0054499041     0.0026138902     0.0024018246
+3 H     0.0042037397    -0.0048093772     0.0011924563
+4 H     0.0014854795     0.0002213775    -0.0027921338
+5 H    -0.0019051397     0.0005871073    -0.0016578050
+6 H    -0.0019264225     0.0005741203    -0.0016749976
+----------------------------------------------
+cycle 1: E = -95.6860822765  dE = -95.6861  norm(grad) = 0.0147384
+
+Geometry optimization cycle 2
+Cartesian coordinates (Angstrom)
+ Atom        New coordinates             dX        dY        dZ
+   C  -0.560026   0.096875  -0.025710    0.004251  0.000221 -0.005666
+   N   0.858472  -0.092241  -0.304710    0.006549 -0.000770 -0.001742
+   H  -1.153656  -0.616656  -0.612221   -0.018128  0.001610 -0.001749
+   H  -0.867709   1.106717  -0.327458   -0.017487  0.004789 -0.001337
+   H  -0.831250  -0.033588   1.036347    0.002293 -0.000189 -0.001205
+   H   1.146269  -1.022063  -0.012943    0.012085  0.001453  0.006288
+   H   1.408206   0.561019   0.246263    0.010743 -0.007053  0.004979
+New geometry
+   1 C     -0.560026224596   0.096875396446  -0.025710262993 AA   -1.058296187061   0.183067967492  -0.048585355647 Bohr
+   2 N      0.858472255812  -0.092241236704  -0.304709640138 AA    1.622277449022  -0.174310674761  -0.575817767376 Bohr
+   3 H     -1.153656233355  -0.616656424328  -0.612221030921 AA   -2.180094322939  -1.165311754934  -1.156930076139 Bohr
+   4 H     -0.867709312631   1.106716605047  -0.327458336742 AA   -1.639732956608   2.091391281048  -0.618806573648 Bohr
+   5 H     -0.831250106593  -0.033588455847   1.036347282396 AA   -1.570835042477  -0.063472982498   1.958412533667 Bohr
+   6 H      1.146269330908  -1.022063054909  -0.012942940073 AA    2.166135100404  -1.931419255815  -0.024458611984 Bohr
+   7 H      1.408205877579   0.561018708202   0.246263461574 AA    2.661123435627   1.060171709259   0.465370496862 Bohr
+
+
+******** <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+method = SMDDFRKS_Scanner
+initial guess = minao
+damping factor = None
+level_shift factor = None
+DIIS = <class 'gpu4pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-10
+SCF conv_tol_grad = None
+SCF max_cycles = 150
+direct_scf = False
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = pbe0
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x7309bdd167a0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x7309bdd16560>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 1e-05
+tot grids = 102400
+CDS correction = 0.001565976044147
+Solvent Energy = -0.0089069392981888
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+init E= -95.6741488340953
+  HOMO = -0.254128177886868  LUMO = 0.0403167971675026  gap/eV = 8.01226
+CDS correction = 0.001565976044147
+Solvent Energy = -0.00868262735969281
+cycle= 1 E= -95.6863306843782  delta_E= -0.0122  |g|= 0.0107  |ddm|= 0.103
+  HOMO = -0.252553216313252  LUMO = 0.0408015469198838  gap/eV = 7.98259
+CDS correction = 0.001565976044147
+Solvent Energy = -0.00867476582891816
+cycle= 2 E= -95.686330022837  delta_E= 6.62e-07  |g|= 0.0114  |ddm|= 0.025
+  HOMO = -0.253144796959949  LUMO = 0.0404986270692844  gap/eV = 7.99044
+CDS correction = 0.001565976044147
+Solvent Energy = -0.00868349368292035
+cycle= 3 E= -95.6863620000322  delta_E= -3.2e-05  |g|= 0.00043  |ddm|= 0.0117
+  HOMO = -0.25316249270511  LUMO = 0.0404846671316085  gap/eV = 7.99055
+CDS correction = 0.001565976044147
+Solvent Energy = -0.00867855284702301
+cycle= 4 E= -95.6863620397714  delta_E= -3.97e-08  |g|= 0.000139  |ddm|= 0.000736
+  HOMO = -0.253144036417302  LUMO = 0.0404822876191936  gap/eV = 7.98998
+CDS correction = 0.001565976044147
+Solvent Energy = -0.00867752584470635
+cycle= 5 E= -95.6863620429514  delta_E= -3.18e-09  |g|= 8.51e-05  |ddm|= 0.000219
+  HOMO = -0.253159687062727  LUMO = 0.0404802266947222  gap/eV = 7.99035
+CDS correction = 0.001565976044147
+Solvent Energy = -0.00867795774347387
+cycle= 6 E= -95.6863620445631  delta_E= -1.61e-09  |g|= 1.1e-05  |ddm|= 0.000359
+  HOMO = -0.253157466689018  LUMO = 0.0404806253702109  gap/eV = 7.99030
+CDS correction = 0.001565976044147
+Solvent Energy = -0.00867774438799359
+cycle= 7 E= -95.6863620445971  delta_E= -3.4e-11  |g|= 8.19e-07  |ddm|= 3.53e-05
+converged SCF energy = -95.6863620445971
+
+
+******** <class 'gpu4pyscf.grad.rhf.SMDGradients_Scanner'> for <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+unit = Eh/Bohr
+max_memory 4000 MB (current use 990 MB)
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+--------------- SMDDFRKS_Scanner (+SMD) gradients ---------------
+         x                y                z
+0 C    -0.0033814772     0.0005990892    -0.0002988431
+1 N     0.0027108068    -0.0006973843     0.0015157114
+2 H     0.0000892270    -0.0001120196     0.0000686888
+3 H     0.0001199072     0.0000542903     0.0000998565
+4 H     0.0005388896    -0.0000751566    -0.0000807802
+5 H    -0.0000514776     0.0000597849    -0.0006562372
+6 H    -0.0000306827     0.0001709056    -0.0006429998
+----------------------------------------------
+cycle 2: E = -95.6863620446  dE = -0.000279768  norm(grad) = 0.00482186
+
+Geometry optimization cycle 3
+Cartesian coordinates (Angstrom)
+ Atom        New coordinates             dX        dY        dZ
+   C  -0.556531   0.096330  -0.025742    0.003495 -0.000546 -0.000031
+   N   0.857643  -0.091463  -0.308568   -0.000829  0.000778 -0.003859
+   H  -1.152971  -0.616118  -0.612026    0.000686  0.000539  0.000195
+   H  -0.867264   1.105980  -0.327534    0.000445 -0.000736 -0.000076
+   H  -0.830244  -0.033739   1.036448    0.001006 -0.000150  0.000101
+   H   1.144334  -1.020311  -0.011107   -0.001935  0.001752  0.001836
+   H   1.405729   0.559424   0.247653   -0.002477 -0.001594  0.001389
+New geometry
+   1 C     -0.556531170193   0.096329743519  -0.025741675520 AA   -1.051691491448   0.182036832900  -0.048644716720 Bohr
+   2 N      0.857642853207  -0.091463434402  -0.308568456571 AA    1.620710105252  -0.172840841433  -0.583109873598 Bohr
+   3 H     -1.152970606406  -0.616117694515  -0.612026054570 AA   -2.178798675781  -1.164293703132  -1.156561624235 Bohr
+   4 H     -0.867264141213   1.105980262548  -0.327533987340 AA   -1.638891704549   2.089999795390  -0.618949532559 Bohr
+   5 H     -0.830243703300  -0.033738804758   1.036448157963 AA   -1.568933215881  -0.063757100762   1.958603160859 Bohr
+   6 H      1.144334119755  -1.020310691682  -0.011107315706 AA    2.162478081332  -1.928107769245  -0.020989784663 Bohr
+   7 H      1.405728877694   0.559424329275   0.247652580538 AA    2.656442584233   1.057158769747   0.467995551259 Bohr
+
+
+******** <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+method = SMDDFRKS_Scanner
+initial guess = minao
+damping factor = None
+level_shift factor = None
+DIIS = <class 'gpu4pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-10
+SCF conv_tol_grad = None
+SCF max_cycles = 150
+direct_scf = False
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = pbe0
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x7309bdd167a0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x7309bdd16560>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 1e-05
+tot grids = 102400
+CDS correction = 0.001532857505020
+Solvent Energy = -0.00871965498912038
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+init E= -95.6895036044705
+  HOMO = -0.253143268058029  LUMO = 0.0405213824667807  gap/eV = 7.99102
+CDS correction = 0.001532857505020
+Solvent Energy = -0.0086989136607197
+cycle= 1 E= -95.6863773163664  delta_E= 0.00313  |g|= 0.00588  |ddm|= 0.028
+  HOMO = -0.255023952331267  LUMO = 0.0402419511638622  gap/eV = 8.03459
+CDS correction = 0.001532857505020
+Solvent Energy = -0.00874446347307371
+cycle= 2 E= -95.6863732286008  delta_E= 4.09e-06  |g|= 0.00753  |ddm|= 0.0319
+  HOMO = -0.253786614064287  LUMO = 0.0404103011785532  gap/eV = 8.00551
+CDS correction = 0.001532857505020
+Solvent Energy = -0.00870294808488344
+cycle= 3 E= -95.6863856670158  delta_E= -1.24e-05  |g|= 0.000448  |ddm|= 0.0176
+  HOMO = -0.253812851862874  LUMO = 0.0404201669143834  gap/eV = 8.00649
+CDS correction = 0.001532857505020
+Solvent Energy = -0.00870652480601208
+cycle= 4 E= -95.6863857045378  delta_E= -3.75e-08  |g|= 0.000192  |ddm|= 0.00205
+  HOMO = -0.253803071554764  LUMO = 0.0404188139309366  gap/eV = 8.00619
+CDS correction = 0.001532857505020
+Solvent Energy = -0.0087060330478239
+cycle= 5 E= -95.6863857126347  delta_E= -8.1e-09  |g|= 3.56e-05  |ddm|= 0.000218
+  HOMO = -0.253796387008876  LUMO = 0.0404205841055553  gap/eV = 8.00605
+CDS correction = 0.001532857505020
+Solvent Energy = -0.00870554465223458
+cycle= 6 E= -95.6863857130014  delta_E= -3.67e-10  |g|= 3.28e-06  |ddm|= 6.53e-05
+  HOMO = -0.253796928630565  LUMO = 0.0404203770097809  gap/eV = 8.00606
+CDS correction = 0.001532857505020
+Solvent Energy = -0.00870552108279748
+cycle= 7 E= -95.686385713006  delta_E= -4.63e-12  |g|= 4.05e-07  |ddm|= 3.73e-05
+converged SCF energy = -95.686385713006
+
+
+******** <class 'gpu4pyscf.grad.rhf.SMDGradients_Scanner'> for <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+unit = Eh/Bohr
+max_memory 4000 MB (current use 991 MB)
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+--------------- SMDDFRKS_Scanner (+SMD) gradients ---------------
+         x                y                z
+0 C    -0.0000277131    -0.0000028907     0.0000387259
+1 N     0.0004809079    -0.0001533735     0.0004145795
+2 H    -0.0001280319    -0.0002431033    -0.0001579583
+3 H    -0.0000358118     0.0003098099    -0.0000638176
+4 H     0.0000344888    -0.0000344045     0.0001654586
+5 H    -0.0001663164     0.0000464338    -0.0001959087
+6 H    -0.0001628521     0.0000773492    -0.0001956702
+----------------------------------------------
+cycle 3: E = -95.686385713  dE = -2.36684e-05  norm(grad) = 0.000894128
+
+Geometry optimization cycle 4
+Cartesian coordinates (Angstrom)
+ Atom        New coordinates             dX        dY        dZ
+   C  -0.556166   0.096311  -0.025895    0.000365 -0.000018 -0.000153
+   N   0.857508  -0.091280  -0.309445   -0.000135  0.000183 -0.000877
+   H  -1.153050  -0.615437  -0.611798   -0.000079  0.000681  0.000228
+   H  -0.867582   1.105333  -0.327566   -0.000318 -0.000647 -0.000032
+   H  -0.830310  -0.033621   1.035998   -0.000066  0.000118 -0.000450
+   H   1.144780  -1.019772  -0.010650    0.000446  0.000539  0.000457
+   H   1.405983   0.558587   0.248003    0.000254 -0.000838  0.000350
+New geometry
+   1 C     -0.556166469529   0.096311288279  -0.025894534428 AA   -1.051002307076   0.182001957552  -0.048933578191 Bohr
+   2 N      0.857507639454  -0.091280237948  -0.309445178709 AA    1.620454588291  -0.172494650306  -0.584766638327 Bohr
+   3 H     -1.153049901060  -0.615436834271  -0.611797852372 AA   -2.178948520960  -1.163007063741  -1.156130384581 Bohr
+   4 H     -0.867582279095   1.105333133882  -0.327566368496 AA   -1.639492898016   2.088776899445  -0.619010724075 Bohr
+   5 H     -0.830309632055  -0.033621137324   1.035998475942 AA   -1.569057803173  -0.063534741539   1.957753384997 Bohr
+   6 H      1.144779751018  -1.019771728382  -0.010650016527 AA    2.163320202371  -1.927089276217  -0.020125614458 Bohr
+   7 H      1.405982983431   0.558586592326   0.248002596343 AA    2.656922774484   1.055575676351   0.468656985269 Bohr
+
+
+******** <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+method = SMDDFRKS_Scanner
+initial guess = minao
+damping factor = None
+level_shift factor = None
+DIIS = <class 'gpu4pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-10
+SCF conv_tol_grad = None
+SCF max_cycles = 150
+direct_scf = False
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = pbe0
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x7309bdd167a0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x7309bdd16560>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 1e-05
+tot grids = 102400
+CDS correction = 0.001527053983388
+Solvent Energy = -0.00871291504810346
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+init E= -95.687292395683
+  HOMO = -0.253827244518637  LUMO = 0.0404510673736747  gap/eV = 8.00772
+CDS correction = 0.001527053983388
+Solvent Energy = -0.00871025504619633
+cycle= 1 E= -95.6863866486595  delta_E= 0.000906  |g|= 0.00111  |ddm|= 0.00605
+  HOMO = -0.254178897841243  LUMO = 0.0403806696761638  gap/eV = 8.01537
+CDS correction = 0.001527053983388
+Solvent Energy = -0.00872017589479215
+cycle= 2 E= -95.6863865318185  delta_E= 1.17e-07  |g|= 0.00138  |ddm|= 0.00606
+  HOMO = -0.253950146583098  LUMO = 0.0404201531933441  gap/eV = 8.01022
+CDS correction = 0.001527053983388
+Solvent Energy = -0.00871240088280801
+cycle= 3 E= -95.6863869741148  delta_E= -4.42e-07  |g|= 8.95e-05  |ddm|= 0.00314
+  HOMO = -0.253955470084381  LUMO = 0.0404236912319622  gap/eV = 8.01046
+CDS correction = 0.001527053983388
+Solvent Energy = -0.00871292389973859
+cycle= 4 E= -95.6863869754411  delta_E= -1.33e-09  |g|= 5.34e-05  |ddm|= 0.00036
+  HOMO = -0.25395042798113  LUMO = 0.0404240088383343  gap/eV = 8.01034
+CDS correction = 0.001527053983388
+Solvent Energy = -0.00871273479229513
+cycle= 5 E= -95.6863869760643  delta_E= -6.23e-10  |g|= 3.84e-06  |ddm|= 6.26e-05
+  HOMO = -0.253949679302446  LUMO = 0.0404241222451025  gap/eV = 8.01032
+CDS correction = 0.001527053983388
+Solvent Energy = -0.00871265733682097
+cycle= 6 E= -95.6863869760684  delta_E= -4.18e-12  |g|= 6.02e-07  |ddm|= 7.76e-06
+converged SCF energy = -95.6863869760684
+
+
+******** <class 'gpu4pyscf.grad.rhf.SMDGradients_Scanner'> for <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+unit = Eh/Bohr
+max_memory 4000 MB (current use 991 MB)
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+--------------- SMDDFRKS_Scanner (+SMD) gradients ---------------
+         x                y                z
+0 C     0.0001374144    -0.0000166884    -0.0000336763
+1 N    -0.0000036916    -0.0000175401     0.0000863065
+2 H    -0.0000307771    -0.0000021284     0.0000016099
+3 H    -0.0000274008     0.0000117167     0.0000065773
+4 H    -0.0000342330     0.0000013382     0.0000162094
+5 H    -0.0000236890     0.0000053622    -0.0000341192
+6 H    -0.0000230126     0.0000177916    -0.0000374971
+----------------------------------------------
+cycle 4: E = -95.6863869761  dE = -1.26306e-06  norm(grad) = 0.000188132
+
+Geometry optimization cycle 5
+Cartesian coordinates (Angstrom)
+ Atom        New coordinates             dX        dY        dZ
+   C  -0.556192   0.096345  -0.025996   -0.000026  0.000034 -0.000101
+   N   0.857523  -0.091237  -0.309642    0.000015  0.000044 -0.000196
+   H  -1.152956  -0.615442  -0.611903    0.000094 -0.000005 -0.000105
+   H  -0.867501   1.105351  -0.327699    0.000082  0.000017 -0.000132
+   H  -0.830086  -0.033616   1.035915    0.000224  0.000005 -0.000084
+   H   1.144817  -1.019679  -0.010596    0.000037  0.000093  0.000054
+   H   1.406000   0.558410   0.248123    0.000017 -0.000176  0.000121
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+
+
+******** <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+method = SMDDFRKS_Scanner
+initial guess = minao
+damping factor = None
+level_shift factor = None
+DIIS = <class 'gpu4pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-10
+SCF conv_tol_grad = None
+SCF max_cycles = 150
+direct_scf = False
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = pbe0
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x7309bdd167a0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x7309bdd16560>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 1e-05
+tot grids = 102400
+CDS correction = 0.001526503836326
+Solvent Energy = -0.00871521059085431
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+init E= -95.6864375965662
+  HOMO = -0.253965145908971  LUMO = 0.0404253395332877  gap/eV = 8.01077
+CDS correction = 0.001526503836326
+Solvent Energy = -0.00871543731097472
+cycle= 1 E= -95.6863870236742  delta_E= 5.06e-05  |g|= 0.000159  |ddm|= 0.00112
+  HOMO = -0.25401177977682  LUMO = 0.0404180088045897  gap/eV = 8.01184
+CDS correction = 0.001526503836326
+Solvent Energy = -0.00871669627267342
+cycle= 2 E= -95.6863870208972  delta_E= 2.78e-09  |g|= 0.000203  |ddm|= 0.000906
+  HOMO = -0.253977779242075  LUMO = 0.0404227300086615  gap/eV = 8.01105
+CDS correction = 0.001526503836326
+Solvent Energy = -0.00871558211745574
+cycle= 3 E= -95.6863870299555  delta_E= -9.06e-09  |g|= 1.13e-05  |ddm|= 0.000488
+  HOMO = -0.253978028650574  LUMO = 0.0404232546731361  gap/eV = 8.01107
+CDS correction = 0.001526503836326
+Solvent Energy = -0.00871569699897039
+cycle= 4 E= -95.6863870299781  delta_E= -2.26e-11  |g|= 6.03e-06  |ddm|= 5.01e-05
+converged SCF energy = -95.6863870299781
+
+
+******** <class 'gpu4pyscf.grad.rhf.SMDGradients_Scanner'> for <class 'pyscf.scf.hf.SMDDFRKS_Scanner'> ********
+unit = Eh/Bohr
+max_memory 4000 MB (current use 991 MB)
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+--------------- SMDDFRKS_Scanner (+SMD) gradients ---------------
+         x                y                z
+0 C     0.0000613500    -0.0000059661    -0.0000207630
+1 N    -0.0000382201    -0.0000028487     0.0000334987
+2 H    -0.0000062650     0.0000065312     0.0000049093
+3 H    -0.0000074038    -0.0000049964     0.0000054120
+4 H    -0.0000110576    -0.0000001885     0.0000032811
+5 H    -0.0000012863     0.0000029998    -0.0000080897
+6 H    -0.0000024817     0.0000043172    -0.0000128507
+----------------------------------------------
+cycle 5: E = -95.68638703  dE = -5.39097e-08  norm(grad) = 8.62308e-05
+
+
+******** <class 'gpu4pyscf.solvent._attach_solvent.SMDDFRKS'> ********
+method = SMDDFRKS
+initial guess = minao
+damping factor = None
+level_shift factor = None
+DIIS = <class 'gpu4pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-10
+SCF conv_tol_grad = None
+SCF max_cycles = 150
+direct_scf = False
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = pbe0
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x7309bdd167a0>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x7309bdd16560>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 1e-05
+Initial guess from minao
+tot grids = 102400
+CDS correction = 0.001526503836326
+Solvent Energy = -0.000551412600395001
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+init E= -95.6466530496098
+  HOMO = -0.287286727935279  LUMO = 0.013690925634204  gap/eV = 8.19002
+CDS correction = 0.001526503836326
+Solvent Energy = -0.0104438785806695
+cycle= 1 E= -95.6665651131359  delta_E= -0.0199  |g|= 0.28  |ddm|= 2.69
+  HOMO = -0.192655804670506  LUMO = 0.0489117792146737  gap/eV = 6.57339
+CDS correction = 0.001526503836326
+Solvent Energy = -0.00638606364144647
+cycle= 2 E= -95.6587987487402  delta_E= 0.00777  |g|= 0.348  |ddm|= 2.23
+  HOMO = -0.254079237954771  LUMO = 0.0407116580808535  gap/eV = 8.02167
+CDS correction = 0.001526503836326
+Solvent Energy = -0.00848828768361321
+cycle= 3 E= -95.6862313764353  delta_E= -0.0274  |g|= 0.0262  |ddm|= 1.07
+  HOMO = -0.253440707414024  LUMO = 0.0402983725231678  gap/eV = 7.99305
+CDS correction = 0.001526503836326
+Solvent Energy = -0.00863375877870183
+cycle= 4 E= -95.6863618728099  delta_E= -0.00013  |g|= 0.0102  |ddm|= 0.0665
+  HOMO = -0.253839663111931  LUMO = 0.0404726307319867  gap/eV = 8.00865
+CDS correction = 0.001526503836326
+Solvent Energy = -0.00868570949409461
+cycle= 5 E= -95.6863851166297  delta_E= -2.32e-05  |g|= 0.00261  |ddm|= 0.0176
+  HOMO = -0.253960001201479  LUMO = 0.0404180071844289  gap/eV = 8.01043
+CDS correction = 0.001526503836326
+Solvent Energy = -0.00870482265744986
+cycle= 6 E= -95.6863870012962  delta_E= -1.88e-06  |g|= 0.00022  |ddm|= 0.0156
+  HOMO = -0.253978100115376  LUMO = 0.0404222035813421  gap/eV = 8.01104
+CDS correction = 0.001526503836326
+Solvent Energy = -0.0087146262615159
+cycle= 7 E= -95.6863870293581  delta_E= -2.81e-08  |g|= 3.3e-05  |ddm|= 0.00357
+  HOMO = -0.25397796751538  LUMO = 0.040423070235966  gap/eV = 8.01106
+CDS correction = 0.001526503836326
+Solvent Energy = -0.00871550176708218
+cycle= 8 E= -95.6863870299762  delta_E= -6.18e-10  |g|= 4.44e-06  |ddm|= 0.000575
+  HOMO = -0.253977599638791  LUMO = 0.0404232518602207  gap/eV = 8.01106
+CDS correction = 0.001526503836326
+Solvent Energy = -0.00871566513493743
+cycle= 9 E= -95.6863870299864  delta_E= -1.02e-11  |g|= 6.17e-07  |ddm|= 5.84e-05
+converged SCF energy = -95.6863870299864
+
+
+******** <class 'gpu4pyscf.solvent.hessian.smd.SMDHessian'> for <class 'gpu4pyscf.solvent._attach_solvent.SMDDFRKS'> ********
+Max_memory 4000 MB (current use 993 MB)
+Solving CPHF equation for atoms [0:7]
+Secondary grids defined for CPHF in Hessian
+tot grids = 30208
+krylov cycle 0, r = 1.265e-01, 18 equations
+Secondary grids defined for CPHF in Hessian
+krylov cycle 1, r = 1.830e-02, 18 equations
+Secondary grids defined for CPHF in Hessian
+krylov cycle 2, r = 1.123e-03, 18 equations
+Secondary grids defined for CPHF in Hessian
+krylov cycle 3, r = 5.639e-05, 7 equations
+Secondary grids defined for CPHF in Hessian
+krylov cycle 4, r = 0.000e+00, 0 equations
+krylov space size 82
+Secondary grids defined for CPHF in Hessian
+Calc dispersion correction with DFTD3.
+Parameters: xc=pbe0, version=d3bj, atm=False
+
+WARN: DFTD3 does not support analytical Hessian, using finite difference
+
+New geometry
+   1 C     -0.556187061613   0.096345227512  -0.025995845777 AA   -1.051041220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556197645157   0.096345227512  -0.025995845777 AA   -1.051061220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096350519284  -0.025995845777 AA   -1.051051220474   0.182076093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096339935740  -0.025995845777 AA   -1.051051220474   0.182056093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025990554005 AA   -1.051051220474   0.182066093406  -0.049115028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.026001137549 AA   -1.051051220474   0.182066093406  -0.049135028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857527990063  -0.091236731299  -0.309641584236 AA    1.620493045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857517406519  -0.091236731299  -0.309641584236 AA    1.620473045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091231439527  -0.309641584236 AA    1.620483045368  -0.172402434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091242023071  -0.309641584236 AA    1.620483045368  -0.172422434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309636292464 AA    1.620483045368  -0.172412434655  -0.585127790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309646876008 AA    1.620483045368  -0.172412434655  -0.585147790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152951053977  -0.615441503385  -0.611903290777 AA   -2.178761727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152961637521  -0.615441503385  -0.611903290777 AA   -2.178781727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615436211612  -0.611903290777 AA   -2.178771727045  -1.163005887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615446795157  -0.611903290777 AA   -2.178771727045  -1.163025887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611897999005 AA   -2.178771727045  -1.163015887087  -1.156319634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611908582549 AA   -2.178771727045  -1.163015887087  -1.156339634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867495291131   1.105350587975  -0.327698680131 AA   -1.639328514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867505874675   1.105350587975  -0.327698680131 AA   -1.639348514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105355879747  -0.327698680131 AA   -1.639338514587   2.088819882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105345296202  -0.327698680131 AA   -1.639338514587   2.088799882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327693388359 AA   -1.639338514587   2.088809882899  -0.619250756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327703971903 AA   -1.639338514587   2.088809882899  -0.619270756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830080426239  -0.033615899511   1.035914780679 AA   -1.568624666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830091009783  -0.033615899511   1.035914780679 AA   -1.568644666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033610607739   1.035914780679 AA   -1.568634666954  -0.063514843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033621191283   1.035914780679 AA   -1.568634666954  -0.063534843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035920072451 AA   -1.568634666954  -0.063524843506   1.957605223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035909488907 AA   -1.568634666954  -0.063524843506   1.957585223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144821823219  -1.019678576839  -0.010595660066 AA    2.163399707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144811239675  -1.019678576839  -0.010595660066 AA    2.163379707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019673285067  -0.010595660066 AA    2.163389707309  -1.926903245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019683868611  -0.010595660066 AA    2.163389707309  -1.926923245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010590368294 AA    2.163389707309  -1.926913245313  -0.020012895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010600951839 AA    2.163389707309  -1.926913245313  -0.020032895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.406005000938   0.558410334818   0.248123475284 AA    2.656964381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405994417394   0.558410334818   0.248123475284 AA    2.656944381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558415626590   0.248123475284 AA    2.656954381541   1.055252597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558405043045   0.248123475284 AA    2.656954381541   1.055232597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248128767056 AA    2.656954381541   1.055242597932   0.468895413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248118183512 AA    2.656954381541   1.055242597932   0.468875413362 Bohr
+New geometry
+   1 C     -0.556139435664   0.096345227512  -0.025995845777 AA   -1.050951220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556245271106   0.096345227512  -0.025995845777 AA   -1.051151220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096398145233  -0.025995845777 AA   -1.051051220474   0.182166093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096292309791  -0.025995845777 AA   -1.051051220474   0.181966093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025942928056 AA   -1.051051220474   0.182066093406  -0.049025028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.026048763498 AA   -1.051051220474   0.182066093406  -0.049225028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857575616012  -0.091236731299  -0.309641584236 AA    1.620583045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857469780570  -0.091236731299  -0.309641584236 AA    1.620383045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091183813578  -0.309641584236 AA    1.620483045368  -0.172312434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091289649020  -0.309641584236 AA    1.620483045368  -0.172512434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309588666515 AA    1.620483045368  -0.172412434655  -0.585037790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309694501957 AA    1.620483045368  -0.172412434655  -0.585237790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152903428028  -0.615441503385  -0.611903290777 AA   -2.178671727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.153009263470  -0.615441503385  -0.611903290777 AA   -2.178871727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615388585663  -0.611903290777 AA   -2.178771727045  -1.162915887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615494421106  -0.611903290777 AA   -2.178771727045  -1.163115887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611850373056 AA   -2.178771727045  -1.163015887087  -1.156229634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611956208498 AA   -2.178771727045  -1.163015887087  -1.156429634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867447665182   1.105350587975  -0.327698680131 AA   -1.639238514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867553500624   1.105350587975  -0.327698680131 AA   -1.639438514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105403505696  -0.327698680131 AA   -1.639338514587   2.088909882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105297670253  -0.327698680131 AA   -1.639338514587   2.088709882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327645762410 AA   -1.639338514587   2.088809882899  -0.619160756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327751597852 AA   -1.639338514587   2.088809882899  -0.619360756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830032800290  -0.033615899511   1.035914780679 AA   -1.568534666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830138635732  -0.033615899511   1.035914780679 AA   -1.568734666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033562981790   1.035914780679 AA   -1.568634666954  -0.063424843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033668817232   1.035914780679 AA   -1.568634666954  -0.063624843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035967698400 AA   -1.568634666954  -0.063524843506   1.957695223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035861862958 AA   -1.568634666954  -0.063524843506   1.957495223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144869449168  -1.019678576839  -0.010595660066 AA    2.163489707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144763613726  -1.019678576839  -0.010595660066 AA    2.163289707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019625659118  -0.010595660066 AA    2.163389707309  -1.926813245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019731494560  -0.010595660066 AA    2.163389707309  -1.927013245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010542742345 AA    2.163389707309  -1.926913245313  -0.019922895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010648577788 AA    2.163389707309  -1.926913245313  -0.020122895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248123475284 AA    2.656954381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.406052626887   0.558410334818   0.248123475284 AA    2.657054381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405946791445   0.558410334818   0.248123475284 AA    2.656854381541   1.055242597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558463252539   0.248123475284 AA    2.656954381541   1.055342597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558357417096   0.248123475284 AA    2.656954381541   1.055142597932   0.468885413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248176393005 AA    2.656954381541   1.055242597932   0.468985413362 Bohr
+New geometry
+   1 C     -0.556192353385   0.096345227512  -0.025995845777 AA   -1.051051220474   0.182066093406  -0.049125028895 Bohr
+   2 N      0.857522698291  -0.091236731299  -0.309641584236 AA    1.620483045368  -0.172412434655  -0.585137790983 Bohr
+   3 H     -1.152956345749  -0.615441503385  -0.611903290777 AA   -2.178771727045  -1.163015887087  -1.156329634288 Bohr
+   4 H     -0.867500582903   1.105350587975  -0.327698680131 AA   -1.639338514587   2.088809882899  -0.619260756829 Bohr
+   5 H     -0.830085718011  -0.033615899511   1.035914780679 AA   -1.568634666954  -0.063524843506   1.957595223872 Bohr
+   6 H      1.144816531447  -1.019678576839  -0.010595660066 AA    2.163389707309  -1.926913245313  -0.020022895635 Bohr
+   7 H      1.405999709166   0.558410334818   0.248070557563 AA    2.656954381541   1.055242597932   0.468785413362 Bohr
+harmonic_analysis: Hessian symmetrized, max |H - H^T| = 4.44e-10 Eh/bohr^2
