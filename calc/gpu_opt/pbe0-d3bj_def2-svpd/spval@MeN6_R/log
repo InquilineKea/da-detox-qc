@@ -1,0 +1,220 @@
+#INFO: **** input file is /home/ubuntu/repos/da-detox-qc/scripts/gpu_sp.py ****
+"""GPU DFT single points in SMD water on a GPU-optimised geometry, to test the working level (PBE0-D3BJ/def2-SVPD) against a larger diffuse basis
+and a range-separated hybrid.   gpu_sp.py spval@NAME:CHARGE:MULT sp ...   (geometry = calc/gpu_opt/pbe0-d3bj_def2-svpd/NAME/opt.xyz)
+Output: calc/gpu_opt/pbe0-d3bj_def2-svpd/spval@NAME/{result.json, log}; levels finished so far are kept in partial.json"""
+import sys, json, time
+from common import *
+from pyscf import gto
+from gpu4pyscf import dft
+import cupy
+_mgi = cupy.cuda.runtime.memGetInfo
+cupy.cuda.runtime.memGetInfo = lambda: (max(_mgi()[0] - int(6.5*2**30), 2**30), _mgi()[1])
+lab, q, mult = sys.argv[1].split(':'); q, mult = int(q), int(mult); name = lab.split('@')[1]
+base = ROOT/'calc/gpu_opt/pbe0-d3bj_def2-svpd'; wd = base/lab; wd.mkdir(parents=True, exist_ok=True)
+if (wd/'result.json').exists(): print('done', lab); sys.exit()
+part = json.load(open(wd/'partial.json')) if (wd/'partial.json').exists() else {}
+t0 = time.time()
+for xc, basis in (('pbe0-d3bj', 'def2-tzvpd'), ('wb97x-d3bj', 'def2-svpd'), ('wb97x-d3bj', 'def2-tzvpd')):
+    key = f'{xc}/{basis}'
+    if key in part: continue
+    mol = gto.M(atom=str(base/name/'opt.xyz'), basis=basis, charge=q, spin=mult-1, verbose=4, output=str(wd/'log'))
+    mf = dft.RKS(mol) if mult == 1 else dft.UKS(mol)
+    if xc == 'pbe0-d3bj': mf.xc = 'pbe0'; mf.disp = 'd3bj'
+    else: mf.xc = xc
+    mf.grids.atom_grid = (75, 302); mf = mf.density_fit().SMD(); mf.with_solvent.solvent = 'water'; mf.conv_tol = 1e-9; mf.max_cycle = 150
+    try: e = float(mf.kernel())
+    except Exception as ex:
+        if 'emory' in repr(ex): print('GPU out of memory (job will be requeued)'); sys.exit(2)
+        raise
+    r = dict(E=e, converged=bool(mf.converged), nao=int(mol.nao))
+    if mult > 1: r['S2'] = float(mf.spin_square()[0])
+    part[key] = r; json.dump(part, open(wd/'partial.json', 'w'), indent=1)
+res = dict(name=lab, kind='sp', geometry=name, charge=q, mult=mult, solvent='SMD water', status='ok', levels=part, wall_s=round(time.time()-t0))
+json.dump(res, open(wd/'result.json', 'w'), indent=1); print(json.dumps(res)[:480])
+#INFO: ******************** input file end ********************
+
+
+System: uname_result(system='Linux', node='devin-box', release='6.8.0-1060-aws', version='#63~22.04.1-Ubuntu SMP Tue Jun 30 02:32:53 UTC 2026', machine='x86_64')  Threads 8
+Python 3.10.12 (main, Aug 31 2026, 10:18:17) [GCC 11.4.0]
+numpy 2.2.6  scipy 1.15.3  h5py 3.16.0
+Date: Sat Dec 26 22:25:50 2026
+PySCF version 2.15.1
+PySCF path  /home/ubuntu/repos/da-detox-qc/.venv/lib/python3.10/site-packages/pyscf/__init__.py
+CUDA Environment
+    CuPy 14.2.0
+    CUDA Path None
+    CUDA Build Version 12090
+    CUDA Driver Version 13000
+    CUDA Runtime Version 12090
+CUDA toolkit
+    cuSolver (11, 7, 5)
+    cuBLAS 120902
+    cuTENSOR None
+Device info
+    Device name b'Tesla T4'
+    Device global memory 14.56 GB
+    CuPy memory fraction 0.9
+    Num. Devices 1
+GPU4PySCF 1.9.3
+GPU4PySCF path  /home/ubuntu/repos/da-detox-qc/.venv/lib/python3.10/site-packages/gpu4pyscf
+
+[CONFIG] conf_file None
+[INPUT] verbose = 4
+[INPUT] num. atoms = 28
+[INPUT] num. electrons = 98
+[INPUT] charge = 1
+[INPUT] spin (= nelec alpha-beta = 2S) = 0
+[INPUT] symmetry False subgroup None
+[INPUT] Mole.unit = angstrom
+[INPUT] Symbol           X                Y                Z      unit          X                Y                Z       unit  Magmom
+[INPUT]  1 C      2.619542960000   0.190256060000  -1.969756170000 AA    4.950218765932   0.359531846939  -3.722299693472 Bohr   0.0
+[INPUT]  2 N      2.404550940000   1.434937110000  -1.250973880000 AA    4.543942729165   2.711638143875  -2.363998022185 Bohr   0.0
+[INPUT]  3 C      1.067341050000  -1.542598110000   0.536507200000 AA    2.016982266006  -2.915087948172   1.013851671857 Bohr   0.0
+[INPUT]  4 C      1.917771840000  -1.167054440000   1.510667180000 AA    3.624063547003  -2.205413264058   2.854747235569 Bohr   0.0
+[INPUT]  5 C      1.605977390000  -0.006426170000   2.334021880000 AA    3.034857429344  -0.012143701330   4.410662121942 Bohr   0.0
+[INPUT]  6 O      2.319944370000   0.397776200000   3.233810710000 AA    4.384059483527   0.751688076870   6.111016580585 Bohr   0.0
+[INPUT]  7 C      0.284842850000   0.748103970000   2.032134690000 AA    0.538274975041   1.413711616000   3.840178012328 Bohr   0.0
+[INPUT]  8 O      0.000451410000   1.715951120000   2.718640830000 AA    0.000853041270   3.242677659941   5.137486599760 Bohr   0.0
+[INPUT]  9 C     -0.544049820000   0.265704660000   0.943786970000 AA   -1.028105157919   0.502109037421   1.783498893233 Bohr   0.0
+[INPUT] 10 C     -0.184201640000  -0.831000450000   0.232658620000 AA   -0.348090651296  -1.570363259890   0.439661072319 Bohr   0.0
+[INPUT] 11 C     -0.974474700000  -1.394010760000  -0.906451300000 AA   -1.841490298318  -2.634298551097  -1.712944702256 Bohr   0.0
+[INPUT] 12 C     -2.354448040000  -0.833441060000  -1.154425280000 AA   -4.449261970119  -1.574975344367  -2.181547610474 Bohr   0.0
+[INPUT] 13 N     -3.323998400000  -1.263823190000  -0.114282570000 AA   -6.281446614492  -2.388279698974  -0.215962758111 Bohr   0.0
+[INPUT] 14 H      3.107869590000   0.394981850000  -2.931938710000 AA    5.873022355964   0.746407520674  -5.540561175911 Bohr   0.0
+[INPUT] 15 H      1.656094270000  -0.283970120000  -2.195100860000 AA    3.129564606762  -0.536625754360  -4.148139441197 Bohr   0.0
+[INPUT] 16 H      3.238773990000  -0.547966790000  -1.431535240000 AA    6.120395820465  -1.035507158457  -2.705209541264 Bohr   0.0
+[INPUT] 17 H      3.301837750000   1.847735220000  -1.010393010000 AA    6.239569055250   3.491713516513  -1.909366067075 Bohr   0.0
+[INPUT] 18 H      1.947193420000   1.238922690000  -0.364509910000 AA    3.679662275355   2.341224573609  -0.688823899590 Bohr   0.0
+[INPUT] 19 H      1.300372800000  -2.413054910000  -0.079560110000 AA    2.457348451834  -4.560012903437  -0.150346818340 Bohr   0.0
+[INPUT] 20 H      2.843709500000  -1.706294750000   1.712938210000 AA    5.373832132824  -3.224429765283   3.236984085203 Bohr   0.0
+[INPUT] 21 H     -1.452350030000   0.834189690000   0.740652170000 AA   -2.744543793704   1.576390050036   1.399629754865 Bohr   0.0
+[INPUT] 22 H     -0.380067500000  -1.247198800000  -1.823570870000 AA   -0.718223483848  -2.356864154886  -3.446049513035 Bohr   0.0
+[INPUT] 23 H     -1.029258780000  -2.488420640000  -0.783847210000 AA   -1.945017205504  -4.702433492315  -1.481256550404 Bohr   0.0
+[INPUT] 24 H     -2.368449160000   0.261372280000  -1.185591330000 AA   -4.475720252356   0.493922025753  -2.240442909359 Bohr   0.0
+[INPUT] 25 H     -2.737115070000  -1.202611320000  -2.110360720000 AA   -5.172397853720  -2.272606029102  -3.988003784840 Bohr   0.0
+[INPUT] 26 H     -4.262899900000  -0.911722010000  -0.322606560000 AA   -8.055713307436  -1.722904900638  -0.609638044388 Bohr   0.0
+[INPUT] 27 H     -3.070121070000  -0.926188750000   0.819869670000 AA   -5.801687991557  -1.750243077153   1.549329134138 Bohr   0.0
+[INPUT] 28 H     -3.378459700000  -2.286435550000  -0.065752890000 AA   -6.384363555880  -4.320736990969  -0.124254953999 Bohr   0.0
+
+nuclear repulsion = 800.32737923921
+number of shells = 246
+number of NR pGTOs = 847
+number of NR cGTOs = 622
+basis = def2-tzvpd
+ecp = {}
+CPU time:       230.22
+
+
+******** <class 'gpu4pyscf.solvent._attach_solvent.SMDDFRKS'> ********
+method = SMDDFRKS
+initial guess = minao
+damping factor = None
+level_shift factor = None
+DIIS = <class 'gpu4pyscf.scf.diis.CDIIS'>
+diis_start_cycle = 1
+diis_space = 8
+diis_damp = 0
+SCF conv_tol = 1e-09
+SCF conv_tol_grad = None
+SCF max_cycles = 150
+direct_scf = False
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = wb97x-d3bj
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x74878cb02170>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x74878cb01f30>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 3.16228e-05
+Initial guess from minao
+tot grids = 405760
+Create RSH-DF object <gpu4pyscf.df.df.DF object at 0x74878b34ee90> for omega=0.3
+CDS correction = 0.009292352547184
+Solvent Energy = -0.00152021443705296
+Calc dispersion correction with DFTD3.
+Parameters: xc=wb97x, version=d3bj, atm=False
+init E= -614.653539447653
+
+WARN: 2 small eigenvectors of overlap matrix removed because of linear dependency between AOs.
+The support for low-rank overlap matrix is not fully tested. Please report any bug you encountered to the developers.
+
+  HOMO = -0.25855699779293  LUMO = -0.161097583915809  gap/eV = 2.65201
+CDS correction = 0.009292352547184
+Solvent Energy = -0.268667051901458
+cycle= 1 E= -611.956858117637  delta_E=  2.7  |g|= 1.18  |ddm|= 9.02
+  HOMO = -0.275026502730139  LUMO = -0.0733659308865442  gap/eV = 5.48746
+CDS correction = 0.009292352547184
+Solvent Energy = -0.147177229853567
+cycle= 2 E= -611.804503545839  delta_E= 0.152  |g|= 1.62  |ddm|= 3.82
+  HOMO = -0.341198397244475  LUMO = -0.0705770949802451  gap/eV = 7.36398
+CDS correction = 0.009292352547184
+Solvent Energy = -0.189072306821812
+cycle= 3 E= -612.253670683535  delta_E= -0.449  |g|= 0.096  |ddm|= 2.25
+  HOMO = -0.355894340908171  LUMO = -0.061907225990029  gap/eV = 7.99980
+CDS correction = 0.009292352547184
+Solvent Energy = -0.187709471473124
+cycle= 4 E= -612.25578548942  delta_E= -0.00211  |g|= 0.0627  |ddm|= 0.527
+  HOMO = -0.349389166488509  LUMO = -0.0600878294593318  gap/eV = 7.87229
+CDS correction = 0.009292352547184
+Solvent Energy = -0.186748442151707
+cycle= 5 E= -612.256700350641  delta_E= -0.000915  |g|= 0.0135  |ddm|= 0.183
+  HOMO = -0.350563643380144  LUMO = -0.0594338962680385  gap/eV = 7.92204
+CDS correction = 0.009292352547184
+Solvent Energy = -0.18640575914844
+cycle= 6 E= -612.256792641552  delta_E= -9.23e-05  |g|= 0.00511  |ddm|= 0.0891
+  HOMO = -0.350314951935015  LUMO = -0.0594383069684682  gap/eV = 7.91516
+CDS correction = 0.009292352547184
+Solvent Energy = -0.186064226337028
+cycle= 7 E= -612.256811382001  delta_E= -1.87e-05  |g|= 0.00273  |ddm|= 0.04
+  HOMO = -0.350426362492726  LUMO = -0.0593272653603928  gap/eV = 7.92121
+CDS correction = 0.009292352547184
+Solvent Energy = -0.18592206506854
+cycle= 8 E= -612.256815938011  delta_E= -4.56e-06  |g|= 0.000915  |ddm|= 0.0209
+  HOMO = -0.350475703455799  LUMO = -0.0592861407319792  gap/eV = 7.92367
+CDS correction = 0.009292352547184
+Solvent Energy = -0.185854325299003
+cycle= 9 E= -612.256816540398  delta_E= -6.02e-07  |g|= 0.00047  |ddm|= 0.00629
+  HOMO = -0.350464092307991  LUMO = -0.0592819856561996  gap/eV = 7.92347
+CDS correction = 0.009292352547184
+Solvent Energy = -0.185828454023944
+cycle= 10 E= -612.25681669347  delta_E= -1.53e-07  |g|= 0.000206  |ddm|= 0.00262
+  HOMO = -0.350466044868884  LUMO = -0.0592830340253489  gap/eV = 7.92349
+CDS correction = 0.009292352547184
+Solvent Energy = -0.185819924792375
+cycle= 11 E= -612.256816737787  delta_E= -4.43e-08  |g|= 9.85e-05  |ddm|= 0.00156
+  HOMO = -0.350468827325763  LUMO = -0.0592839615708962  gap/eV = 7.92354
+CDS correction = 0.009292352547184
+Solvent Energy = -0.185817687007512
+cycle= 12 E= -612.256816748536  delta_E= -1.07e-08  |g|= 5.17e-05  |ddm|= 0.000655
+  HOMO = -0.35046665557288  LUMO = -0.0592833867224203  gap/eV = 7.92350
+CDS correction = 0.009292352547184
+Solvent Energy = -0.185818532922892
+cycle= 13 E= -612.256816752674  delta_E= -4.14e-09  |g|= 2.6e-05  |ddm|= 0.000543
+  HOMO = -0.350468497216552  LUMO = -0.0592840601611075  gap/eV = 7.92353
+CDS correction = 0.009292352547184
+Solvent Energy = -0.185819480656724
+cycle= 14 E= -612.256816753036  delta_E= -3.62e-10  |g|= 1.17e-05  |ddm|= 0.000176
+converged SCF energy = -612.256816753036

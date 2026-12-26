@@ -58,8 +58,10 @@ if os.environ.get('GOPT_LOOSE'):  # residual SMD gradient noise (~4e-4 Eh/bohr r
 def cb(env): open(wd/'opt.xyz', 'w').write(env['mol'].tostring('xyz'))
 try:
     if kind == 'ts':
-        if not (wd/'h0.txt').exists() or (wd/'opt.xyz').exists():   # reuse the initial Hessian only when restarting from the same starting geometry
+        if (not (wd/'h0.txt').exists() or (wd/'opt.xyz').exists()) and mol.natm <= 34:   # reuse the initial Hessian only when restarting from the same starting geometry
             mf.kernel(); H = hess(mf); n = mol.natm; np.savetxt(wd/'h0.txt', H.transpose(0, 2, 1, 3).reshape(3*n, 3*n))
+        # pyscf would otherwise recompute the Hessian (unlocked) and overwrite the file passed as hessian='file:...'
+        from pyscf.geomopt import geometric_solver as _gs; _gs._make_hessian = lambda g, opt, tmp: opt
         params.update(transition=True, hessian=f'file:{wd}/h0.txt', trust=0.05, tmax=0.1)
     mol_eq = optimize(mf, callback=cb, **params)
 except Exception as e:
@@ -67,6 +69,38 @@ except Exception as e:
     res.update(status='OPT_FAILED', error=repr(e)[:400], wall_s=round(time.time()-t0)); json.dump(res, open(wd/'failed.json', 'w'), indent=1); print(res); sys.exit(1)
 open(wd/'opt.xyz', 'w').write(mol_eq.tostring('xyz')); mol_eq.output = str(wd/'log'); mol_eq.build()
 mf = make(mol_eq); e = mf.kernel(); t1 = time.time()
+if mol.natm > 34:
+    # analytic UKS/SMD Hessians of this size run out of memory on the 15 GB T4 even alone (41 atoms: two attempts, see crash records):
+    # no full frequencies or thermochemistry. Saddle points get a partial finite-difference Hessian instead: rows for the transferring H and
+    # its two nearest heavy atoms (central differences of analytic gradients, 0.01 A). A negative eigenvalue of that mass-weighted block
+    # proves at least one imaginary mode of the full Hessian (interlacing); it cannot exclude a second one elsewhere.
+    res.update(status='ok_nohess', converged=bool(mf.converged), E=float(e), n_imag=None, natoms=mol.natm, wall_opt_s=round(t1-t0),
+               hessian='not computed: analytic Hessian exceeds GPU memory')
+    if mult > 1:
+        res['S2'] = float(mf.spin_square()[0]); dm = cupy.asnumpy(cupy.asarray(mf.make_rdm1())); S = mol_eq.intor('int1e_ovlp')
+        pop = np.einsum('ij,ji->i', dm[0]-dm[1], S); sp = np.zeros(mol_eq.natm)
+        for i, lab in enumerate(mol_eq.ao_labels(fmt=None)): sp[lab[0]] += pop[i]
+        res['spin_mulliken'] = {f'{mol_eq.atom_symbol(i)}{i}': round(float(x), 3) for i, x in enumerate(sp) if abs(x) > 0.05}
+    if kind == 'ts':
+        X = mol_eq.atom_coords(unit='Ang'); sym = [mol_eq.atom_symbol(i) for i in range(mol_eq.natm)]; heavy = [i for i in range(mol_eq.natm) if sym[i] != 'H']
+        best = None
+        for h in range(mol_eq.natm):
+            if sym[h] != 'H': continue
+            d = sorted((np.linalg.norm(X[h]-X[k]), k) for k in heavy)
+            if best is None or d[1][0] < best[0]: best = (d[1][0], h, d[0][1], d[1][1], d[0][0])
+        act = [best[1], best[2], best[3]]; gs = mf.nuc_grad_method().as_scanner(); rows = []
+        for a_ in act:
+            for c in range(3):
+                g = []
+                for sgn in (1, -1):
+                    Y = X.copy(); Y[a_, c] += sgn*0.01; g.append(gs(mol_eq.set_geom_(Y, unit='Ang', inplace=False))[1])
+                rows.append(((g[0]-g[1])/(2*0.01/0.529177210903)).ravel())
+        R = np.array(rows); np.save(wd/'phess_rows.npy', R)
+        idx = [3*a_+c for a_ in act for c in range(3)]; B = R[:, idx]; B = (B+B.T)/2; m = np.repeat(mol_eq.atom_mass_list(isotope_avg=True)[act], 3)*1822.888486
+        w = np.linalg.eigvalsh(B/np.sqrt(np.outer(m, m))); fr = np.sign(w)*np.sqrt(np.abs(w))*219474.63
+        res.update(partial_hessian=dict(atoms=act, transferring_H=best[1], d_H_heavy=[round(float(best[4]), 3), round(float(best[0]), 3)],
+                   block_freqs_cm=[round(float(x), 1) for x in fr], n_neg_block=int((fr < -20).sum())), wall_phess_s=round(time.time()-t1))
+    json.dump(res, open(wd/'result.json', 'w'), indent=1); print(json.dumps(res)); sys.exit()
 H = hess(mf); np.save(wd/'hess.npy', H)
 fi = thermo.harmonic_analysis(mol_eq, H, imaginary_freq=True)
 fr = np.array([(-abs(x.imag) if abs(x.imag) > 1e-6 else x.real) for x in np.atleast_1d(fi['freq_wavenumber'])]); np.save(wd/'modes.npy', fi['norm_mode'])
