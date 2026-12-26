@@ -1,5 +1,12 @@
 # Intercepting reactive dopamine metabolites without NQO1: a quantum-chemistry interim report
 
+**Preliminary, AI-assisted work; not peer reviewed.** Every calculation, script
+and line of prose here was produced by the Devin coding agent on 2026-12-25 and
+2026-12-26; apart from this disclosure, every commit that carries content is the agent's. The human
+contribution was the question and the scope. Nothing has been independently
+checked, and as section 4 records, two of the six experimental comparisons were
+not reproduced.
+
 **Status: interim and incomplete.** Everything here was computed on one cloud VM (8 CPU cores, 31 GB RAM, one NVIDIA T4). Numbers are in kcal/mol at 298 K and a 1 M standard state unless stated. Every table can be regenerated from the files in this repository. The interactive lab notebook is served at [https://inquilinekea.github.io/da-detox-qc/](https://inquilinekea.github.io/da-detox-qc/) (source: `notebook/da-detox-notebook.html`).
 
 Abbreviations: DA dopamine, DAQ dopamine o-quinone, DASQ dopamine semiquinone, AC aminochrome, ACSQ aminochrome semiquinone, LAC leukoaminochrome, DHI 5,6-dihydroxyindole, GSH glutathione, NAC N-acetylcysteine, DHLA dihydrolipoic acid, MeS⁻/MeSH methanethiolate/methanethiol (protein-cysteine model), MeNH₂ methylamine (protein-lysine model).
