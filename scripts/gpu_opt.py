@@ -5,6 +5,8 @@ Output: calc/gpu_opt/<xc>_<basis>/NAME/{opt.xyz,result.json,hess.npy,modes.npy,l
 import sys, json, time
 if len(sys.argv) > 2 and sys.argv[2] == 'sp':     # validation single points share the queue and worker
     import os; os.execv(sys.executable, [sys.executable, 'gpu_sp.py'] + sys.argv[1:])
+if len(sys.argv) > 2 and sys.argv[2] == 'irc':    # IRC path following shares the queue and worker
+    import os; os.execv(sys.executable, [sys.executable, 'gpu_irc.py'] + sys.argv[1:])
 if len(sys.argv) > 2 and sys.argv[2] == 'scan':   # relaxed distance scans share the queue and worker
     import os; os.execv(sys.executable, [sys.executable, 'gpu_scan.py'] + sys.argv[1:])
 import numpy as np
