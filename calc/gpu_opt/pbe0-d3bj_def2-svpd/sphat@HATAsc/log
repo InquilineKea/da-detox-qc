@@ -1,0 +1,159 @@
+#INFO: **** input file is /home/ubuntu/repos/da-detox-qc/scripts/gpu_sp_hat.py ****
+"""Range-separated-hybrid check of the H-transfer stationary points (R, TS, P complexes of donor + dopamine semiquinone, PBE0-D3BJ/def2-SVPD/SMD geometries).
+The catechol benchmark (CROSS_PROJECT.md) showed that the saddle-point SCF can converge to a spin-delocalised solution about 10 kcal/mol above the
+lowest one, so every structure is converged from several starting densities (default; the converged densities of the other two structures) and
+the lowest solution is reported, with all others kept.   gpu_sp_hat.py Asc|CA
+Output: calc/gpu_opt/pbe0-d3bj_def2-svpd/sphat@HAT<sys>/result.json"""
+import sys, json, time
+import numpy as np, cupy
+from common import *
+from pyscf import gto
+from gpu4pyscf import dft
+s = sys.argv[1]; base = ROOT/'calc/gpu_opt/pbe0-d3bj_def2-svpd'; wd = base/f'sphat@HAT{s}'; wd.mkdir(exist_ok=True)
+if not (base/f'HAT{s}_TS/result.json').exists(): sys.exit(f'HAT{s}_TS has no converged stationary point: nothing to check')
+out = wd/'result.json'; res = json.load(open(out)) if out.exists() else {}
+NDA = 22   # atoms 1-22: dopamine semiquinone fragment (the transferring H is counted with the donor)
+for xc, basis in (('wb97x-d3bj', 'def2-svpd'), ('pbe0-d3bj', 'def2-svpd'), ('wb97x-d3bj', 'def2-tzvpd')):
+    key = f'{xc}/{basis}'
+    if key in res: continue
+    dms = {}; r = {}
+    def run(k, guess):
+        mol = gto.M(atom=str(base/f'HAT{s}_{k}/opt.xyz'), basis=basis, charge=0, spin=1, verbose=4, output=str(wd/'log'))
+        mf = dft.UKS(mol)
+        if xc == 'pbe0-d3bj': mf.xc = 'pbe0'; mf.disp = 'd3bj'
+        else: mf.xc = xc
+        mf.grids.atom_grid = (75, 302); mf = mf.density_fit().SMD(); mf.with_solvent.solvent = 'water'; mf.conv_tol = 1e-9; mf.max_cycle = 150
+        e = float(mf.kernel(None if guess is None else cupy.asarray(dms[guess])))
+        dm = cupy.asnumpy(cupy.asarray(mf.make_rdm1())); pop = np.einsum('ij,ji->i', dm[0]-dm[1], mol.intor('int1e_ovlp')); sp = np.zeros(mol.natm)
+        for i, l in enumerate(mol.ao_labels(fmt=None)): sp[l[0]] += pop[i]
+        d = dict(E=e, converged=bool(mf.converged), S2=float(mf.spin_square()[0]), spin_DA=round(float(sp[:NDA].sum()), 3), spin_donor=round(float(sp[NDA:].sum()), 3), nao=int(mol.nao))
+        del mf; cupy.get_default_memory_pool().free_all_blocks(); return d, dm
+    for k in ('R', 'P'):
+        d, dms[k] = run(k, None); r[k] = dict(by_guess={'default': d}, **d)
+    sols = {}
+    for g in (None, 'R', 'P'):
+        d, dm = run('TS', g); sols[g or 'default'] = d
+    ok = {g: d for g, d in sols.items() if d['converged']}; b = min(ok, key=lambda g: ok[g]['E'])
+    r['TS'] = dict(by_guess=sols, lowest_from=b, **ok[b])
+    r['dE_barrier'] = (r['TS']['E']-r['R']['E'])*627.509474; r['dE_rxn'] = (r['P']['E']-r['R']['E'])*627.509474
+    r['dE_barrier_by_guess'] = {g: (d['E']-r['R']['E'])*627.509474 for g, d in sols.items()}
+    res[key] = r; json.dump(res, open(out, 'w'), indent=1); print(s, key, round(r['dE_barrier'], 2), round(r['dE_rxn'], 2), r['dE_barrier_by_guess'], flush=True)
+#INFO: ******************** input file end ********************
+
+
+System: uname_result(system='Linux', node='devin-box', release='6.8.0-1060-aws', version='#63~22.04.1-Ubuntu SMP Tue Jun 30 02:32:53 UTC 2026', machine='x86_64')  Threads 8
+Python 3.10.12 (main, Aug 31 2026, 10:18:17) [GCC 11.4.0]
+numpy 2.2.6  scipy 1.15.3  h5py 3.16.0
+Date: Mon Dec 28 09:31:55 2026
+PySCF version 2.15.1
+PySCF path  /home/ubuntu/repos/da-detox-qc/.venv/lib/python3.10/site-packages/pyscf/__init__.py
+CUDA Environment
+    CuPy 14.2.0
+    CUDA Path None
+    CUDA Build Version 12090
+    CUDA Driver Version 13000
+    CUDA Runtime Version 12090
+CUDA toolkit
+    cuSolver (11, 7, 5)
+    cuBLAS 120902
+    cuTENSOR None
+Device info
+    Device name b'Tesla T4'
+    Device global memory 14.56 GB
+    CuPy memory fraction 0.9
+    Num. Devices 1
+GPU4PySCF 1.9.3
+GPU4PySCF path  /home/ubuntu/repos/da-detox-qc/.venv/lib/python3.10/site-packages/gpu4pyscf
+
+[CONFIG] conf_file None
+[INPUT] verbose = 4
+[INPUT] num. atoms = 41
+[INPUT] num. electrons = 173
+[INPUT] charge = 0
+[INPUT] spin (= nelec alpha-beta = 2S) = 1
+[INPUT] symmetry False subgroup None
+[INPUT] Mole.unit = angstrom
+[INPUT] Symbol           X                Y                Z      unit          X                Y                Z       unit  Magmom
+[INPUT]  1 N     -2.302415720000   1.070026150000  -1.683203690000 AA   -4.350935135693   2.022056369623  -3.180793985957 Bohr   0.0
+[INPUT]  2 C     -2.242146550000   1.247755640000  -0.212345830000 AA   -4.237042910638   2.357916429981  -0.401275462393 Bohr   0.0
+[INPUT]  3 C     -1.162112740000   0.380162620000   0.413771730000 AA   -2.196074804468   0.718403234597   0.781915247787 Bohr   0.0
+[INPUT]  4 C      0.221687920000   0.700019510000  -0.073243840000 AA    0.418929453924   1.322845155752  -0.138410797911 Bohr   0.0
+[INPUT]  5 C      0.941861950000   1.790314600000   0.508604400000 AA    1.779861132649   3.383204270810   0.961123021749 Bohr   0.0
+[INPUT]  6 C      2.204486300000   2.154007610000   0.074635650000 AA    4.165875352356   4.070484453129   0.141040937629 Bohr   0.0
+[INPUT]  7 C      2.782055180000   1.448650300000  -0.979206570000 AA    5.257322353628   2.737552317269  -1.850432236675 Bohr   0.0
+[INPUT]  8 O      3.966760230000   1.773167430000  -1.472619400000 AA    7.496090436517   3.350800815699  -2.782847351721 Bohr   0.0
+[INPUT]  9 C      2.094192720000   0.316021070000  -1.590521830000 AA    3.957450692858   0.597193271892  -3.005650653842 Bohr   0.0
+[INPUT] 10 O      2.663906920000  -0.288497570000  -2.540305660000 AA    5.034054500134  -0.545181394903  -4.800481970082 Bohr   0.0
+[INPUT] 11 C      0.796840450000  -0.020859620000  -1.089370890000 AA    1.505810215475  -0.039418968862  -2.058612630174 Bohr   0.0
+[INPUT] 12 H     -3.201229900000   1.394718310000  -2.045890290000 AA   -6.049447772769   2.635635626816  -3.866172329007 Bohr   0.0
+[INPUT] 13 H     -1.557169220000   1.635329130000  -2.178993540000 AA   -2.942623355403   3.090324179223  -4.117701017797 Bohr   0.0
+[INPUT] 14 H     -2.204936970000   0.084948290000  -1.942482380000 AA   -4.166726995228   0.160529002850  -3.670759699993 Bohr   0.0
+[INPUT] 15 H     -3.219218290000   0.975189580000   0.199668660000 AA   -6.083440903291   1.842841225730   0.377319083059 Bohr   0.0
+[INPUT] 16 H     -2.070002260000   2.313466100000  -0.021249520000 AA   -3.911737348631   4.371817327466  -0.040155773078 Bohr   0.0
+[INPUT] 17 H     -1.392617270000  -0.675134940000   0.210601350000 AA   -2.631665236639  -1.275820133725   0.397978872964 Bohr   0.0
+[INPUT] 18 H     -1.221327830000   0.528337360000   1.500697320000 AA   -2.307975107009   0.998412911776   2.835906930669 Bohr   0.0
+[INPUT] 19 H      0.476466130000   2.346646160000   1.323237950000 AA    0.900390493331   4.434518553662   2.500557323131 Bohr   0.0
+[INPUT] 20 H      2.742484530000   2.986047870000   0.528438530000 AA    5.182544662557   5.642812669141   0.998604095368 Bohr   0.0
+[INPUT] 21 H      4.151607630000   1.164699400000  -2.214370180000 AA    7.845401397355   2.200962883445  -4.184553178604 Bohr   0.0
+[INPUT] 22 H      0.281142010000  -0.866393340000  -1.546670190000 AA    0.531281401010  -1.637246128747  -2.922783064129 Bohr   0.0
+[INPUT] 23 O     -0.521729510000   4.623826210000  -0.858904630000 AA   -0.985925885004   8.737765184486  -1.623094517821 Bohr   0.0
+[INPUT] 24 C      0.318010570000   5.566098690000  -1.483568220000 AA    0.600952882017  10.518402106400  -2.803537622908 Bohr   0.0
+[INPUT] 25 C      1.544731800000   4.945391220000  -2.144289520000 AA    2.919120037906   9.345434984629  -4.052119924575 Bohr   0.0
+[INPUT] 26 O      2.439911870000   6.010896980000  -2.398819680000 AA    4.610765202375  11.358949055175  -4.533112217417 Bohr   0.0
+[INPUT] 27 C      1.226164350000   4.234223830000  -3.458567630000 AA    2.317114805205   8.001523388807  -6.535745603986 Bohr   0.0
+[INPUT] 28 O      2.462159720000   3.867541630000  -4.083794840000 AA    4.652807545736   7.308594456054  -7.717253796512 Bohr   0.0
+[INPUT] 29 C      2.421929080000   2.550304390000  -4.436519670000 AA    4.576782654320   4.819376831376  -8.383807122546 Bohr   0.0
+[INPUT] 30 O      3.376662520000   2.033624570000  -5.004427870000 AA    6.380967377884   3.842993477486  -9.456998084440 Bohr   0.0
+[INPUT] 31 C      1.173173100000   1.983336160000  -4.030619970000 AA    2.216975855707   3.747962155347  -7.616767855503 Bohr   0.0
+[INPUT] 32 O      0.807168800000   0.698174010000  -4.311377360000 AA    1.525327968294   1.319357666189  -8.147322430050 Bohr   0.0
+[INPUT] 33 C      0.428178440000   2.945385190000  -3.380109650000 AA    0.809139984044   5.565971340450  -6.387481509499 Bohr   0.0
+[INPUT] 34 O     -0.722314800000   2.884075770000  -2.842143780000 AA   -1.364977147720   5.450113327794  -5.370873350836 Bohr   0.0
+[INPUT] 35 H     -0.754365260000   3.945640380000  -1.535180320000 AA   -1.425543739286   7.456179704225  -2.901070356622 Bohr   0.0
+[INPUT] 36 H      0.677279130000   6.257836890000  -0.710260710000 AA    1.279872065584  11.825597854300  -1.342198218939 Bohr   0.0
+[INPUT] 37 H     -0.233581700000   6.161926740000  -2.232983320000 AA   -0.441405440710  11.644353938234  -4.219726915522 Bohr   0.0
+[INPUT] 38 H      1.997920270000   4.220351450000  -1.450104090000 AA    3.775522129017   7.975308389911  -2.740299582212 Bohr   0.0
+[INPUT] 39 H      3.227508450000   5.653137580000  -2.825334480000 AA    6.099107035219  10.682881770687  -5.339108377490 Bohr   0.0
+[INPUT] 40 H      0.710239630000   4.942452840000  -4.127372430000 AA    1.342158383512   9.339882251179  -7.799603506781 Bohr   0.0
+[INPUT] 41 H      1.448608940000   0.093068250000  -3.887398070000 AA    2.737474158197   0.175873503393  -7.346117689463 Bohr   0.0
+
+nuclear repulsion = 2215.66602199152
+number of shells = 397
+number of NR pGTOs = 1418
+number of NR cGTOs = 1037
+basis = def2-tzvpd
+ecp = {}
+CPU time:      3957.04
+XC library gpu4pyscf.dft.libxc version 7.1.2 (CUDA)
+    unable to decode the reference due to https://github.com/NVIDIA/cuda-python/issues/29
+XC functionals = wb97x-d3bj
+radial grids: 
+    Treutler-Ahlrichs [JCP 102, 346 (1995); DOI:10.1063/1.469408] (M4) radial grids
+    
+becke partition: Becke, JCP 88, 2547 (1988); DOI:10.1063/1.454033
+pruning grids: <function nwchem_prune at 0x7d5328dea170>
+grids dens level: 3
+symmetrized grids: False
+atomic radii adjust function: <function treutler_atomic_radii_adjust at 0x7d5328de9f30>
+User specified grid scheme (75, 302)
+small_rho_cutoff = 0
+******** <class 'gpu4pyscf.solvent.smd.SMD'> ********
+solvent = water
+eps_optical = 1.77635584 (default)
+sasa_ng = 590
+eps = 78.3553 (default)
+solvent descriptors = database
+CDS treatment = water
+frozen = False
+---------- SMD solvent descriptors -------
+n     = 1.3328
+alpha = 0.82
+beta  = 0.35
+gamma = -1.0
+phi   = -1.0
+psi   = -1.0
+--------------------- end ----------------
+equilibrium_solvation = False
+Set gradient conv threshold to 3.16228e-05
+Initial guess from minao
+tot grids = 591360
+Create RSH-DF object <gpu4pyscf.df.df.DF object at 0x7d5327156bf0> for omega=0.3

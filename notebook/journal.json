@@ -47,7 +47,7 @@
  {
   "t": "step 10",
   "title": "First DFT transition state",
-  "text": "DAQ cyclisation saddle point converged on the GPU (PBE0-D3BJ/def2-SVPD/SMD): one imaginary frequency, 263i cm\u207b\u00b9, 902 s optimisation + 403 s Hessian. The barrier needs the reactant-side minimum, which is running."
+  "text": "DAQ cyclisation saddle point converged on the GPU (PBE0-D3BJ/def2-SVPD/SMD): one imaginary frequency, 263i cm⁻¹, 902 s optimisation + 403 s Hessian. The barrier needs the reactant-side minimum, which is running."
  },
  {
   "t": "step 11",
@@ -67,37 +67,37 @@
  {
   "t": "step 14",
   "title": "xTB saddle searches for lysine model and DOPAL quinone",
-  "text": "Four more GFN2-xTB searches. Two are unusable: methylamine at C5 of DAQ and methanethiolate at C5 of DOPAL quinone gave saddle points at 3.5 and 2.9 \u00c5 whose endpoints are both unbound complexes. Methylamine at C6 has two imaginary modes. Only methanethiolate at C6 of DOPAL quinone passed; it and the C6 methylamine structure go to the GPU for DFT refinement."
+  "text": "Four more GFN2-xTB searches. Two are unusable: methylamine at C5 of DAQ and methanethiolate at C5 of DOPAL quinone gave saddle points at 3.5 and 2.9 Å whose endpoints are both unbound complexes. Methylamine at C6 has two imaginary modes. Only methanethiolate at C6 of DOPAL quinone passed; it and the C6 methylamine structure go to the GPU for DFT refinement."
  },
  {
   "t": "step 15",
   "title": "First DFT barrier: dopamine-quinone cyclisation",
-  "text": "Reactant-side minimum converged (no imaginary frequency; N\u00b7\u00b7\u00b7C6 3.76 \u00c5, 2.14 \u00c5 at the saddle point). \u0394E\u2021 = 8.0, \u0394G\u2021 = 9.5 kcal/mol at PBE0-D3BJ/def2-SVPD/SMD with quasi-RRHO thermal terms, against 3.5 kcal/mol from GFN2-xTB. The xTB barrier was too low by about 6 kcal/mol. Product-side minimum still running, so path connectivity is not yet confirmed at the DFT level."
+  "text": "Reactant-side minimum converged (no imaginary frequency; N···C6 3.76 Å, 2.14 Å at the saddle point). ΔE‡ = 8.0, ΔG‡ = 9.5 kcal/mol at PBE0-D3BJ/def2-SVPD/SMD with quasi-RRHO thermal terms, against 3.5 kcal/mol from GFN2-xTB. The xTB barrier was too low by about 6 kcal/mol. Product-side minimum still running, so path connectivity is not yet confirmed at the DFT level."
  },
  {
   "t": "step 16",
   "title": "xTB thermal corrections checked against DFT",
-  "text": "With DFT Hessians arriving, G \u2212 E can be compared species by species. Small molecules agree within 1 kcal/mol, but the dopamine-quinone cation differs by 5.8 kcal/mol, almost all of it zero-point energy (109.6 DFT vs 104.1 xTB). The composite reaction table inherits such errors wherever they do not cancel, so a fully-DFT reaction table is now built alongside as species finish."
+  "text": "With DFT Hessians arriving, G − E can be compared species by species. Small molecules agree within 1 kcal/mol, but the dopamine-quinone cation differs by 5.8 kcal/mol, almost all of it zero-point energy (109.6 DFT vs 104.1 xTB). The composite reaction table inherits such errors wherever they do not cancel, so a fully-DFT reaction table is now built alongside as species finish."
  },
  {
   "t": "step 17",
   "title": "Standing GPU queue, three streams",
-  "text": "A lock-protected job file feeds three concurrent GPU workers; 83 further species are queued for DFT optimisation + frequencies, smallest first. A minimisation that stalls is retried with the looser gradient criterion, and a minimum that shows an imaginary mode is displaced along it and re-optimised (first case: H2O2, 203i cm\u207b\u00b9 torsion from the planar xTB start). Measured throughput: with two to three jobs sharing the T4 each Hessian takes about 1.7\u00d7 as long as alone, so total throughput is about 1.2\u00d7 one stream; the GPU compute is saturated even though only 4 of 15 GB memory is used."
+  "text": "A lock-protected job file feeds three concurrent GPU workers; 83 further species are queued for DFT optimisation + frequencies, smallest first. A minimisation that stalls is retried with the looser gradient criterion, and a minimum that shows an imaginary mode is displaced along it and re-optimised (first case: H2O2, 203i cm⁻¹ torsion from the planar xTB start). Measured throughput: with two to three jobs sharing the T4 each Hessian takes about 1.7× as long as alone, so total throughput is about 1.2× one stream; the GPU compute is saturated even though only 4 of 15 GB memory is used."
  },
  {
   "t": "step 18",
   "title": "Negative: three GPU streams ran out of memory",
-  "text": "With three jobs on the T4 the steady memory use was only 4\u20135 of 15 GB, but Hessian steps have short peaks: the C5 thiolate transition state (28 atoms) and a cysteine optimisation both died with CUDA out-of-memory errors when peaks coincided. Both are requeued (the transition state reuses its saved initial Hessian), concurrency is back to two streams, and the worker now requeues any job that dies without a result. A second artefact: the first methylammonium Hessian was numerically corrupt (one mode at 10212i cm\u207b\u00b9); after displacement and re-optimisation it is a clean minimum (lowest mode 280 cm\u207b\u00b9)."
+  "text": "With three jobs on the T4 the steady memory use was only 4–5 of 15 GB, but Hessian steps have short peaks: the C5 thiolate transition state (28 atoms) and a cysteine optimisation both died with CUDA out-of-memory errors when peaks coincided. Both are requeued (the transition state reuses its saved initial Hessian), concurrency is back to two streams, and the worker now requeues any job that dies without a result. A second artefact: the first methylammonium Hessian was numerically corrupt (one mode at 10212i cm⁻¹); after displacement and re-optimisation it is a clean minimum (lowest mode 280 cm⁻¹)."
  },
  {
   "t": "step 19",
   "title": "Second DFT barrier: thiolate addition at C5",
-  "text": "After three out-of-memory crashes the C5 saddle point converged (one imaginary mode, 228i cm\u207b\u00b9; S\u2013C 2.34 \u00c5, between 2.98 \u00c5 in the complex and 1.86 \u00c5 in the adduct). From the pre-reactive complex \u0394G\u2021 = 4.2 and \u0394G = \u22126.5 kcal/mol at PBE0-D3BJ/def2-SVPD/SMD. GFN2-xTB had this step uphill (+5.9) with a 7.6 barrier: the wrong sign for the adduct stability. Against the DFT cyclisation barrier (9.5) the model thiolate adds faster once it is in contact with the quinone; this ignores the thiol pKa penalty, diffusion and concentration. Caveat: the DFT complex relaxed to a geometry with sulfur 2.54 \u00c5 from a neighbouring ring carbon, so it may be a charge-transfer complex rather than a loose encounter pair. Fix made on the way: Hessians are now serialised with a file lock, because each sizes its arrays from the free GPU memory and two at once crash."
+  "text": "After three out-of-memory crashes the C5 saddle point converged (one imaginary mode, 228i cm⁻¹; S–C 2.34 Å, between 2.98 Å in the complex and 1.86 Å in the adduct). From the pre-reactive complex ΔG‡ = 4.2 and ΔG = −6.5 kcal/mol at PBE0-D3BJ/def2-SVPD/SMD. GFN2-xTB had this step uphill (+5.9) with a 7.6 barrier: the wrong sign for the adduct stability. Against the DFT cyclisation barrier (9.5) the model thiolate adds faster once it is in contact with the quinone; this ignores the thiol pKa penalty, diffusion and concentration. Caveat: the DFT complex relaxed to a geometry with sulfur 2.54 Å from a neighbouring ring carbon, so it may be a charge-transfer complex rather than a loose encounter pair. Fix made on the way: Hessians are now serialised with a file lock, because each sizes its arrays from the free GPU memory and two at once crash."
  },
  {
   "t": "step 20",
   "title": "Restart after suspension; GPU memory reservation; DFT-level connectivity checks queued",
-  "text": "The session was suspended (quota) and every process was killed; finished result files survived. The CPU queue was restarted from a deduplicated 436-job list and two GPU streams were relaunched. The C2 thiolate saddle point hit GPU out-of-memory again while another Hessian peaked near 9.6 GB, so each job now reports 6.5 GB less free device memory than there is, and Hessians stay serialised by a file lock. The C2 saddle point then converged (one imaginary mode, 181i cm\u207b\u00b9, S\u2013C 2.37 \u00c5). For C6 both xTB path ends relaxed at DFT level to the same adduct (S\u2013C 1.89 \u00c5), so no C6 reaction energy or barrier is quoted from them; the C6 saddle search is still running. To check connectivity at DFT level, the converged saddle points (cyclisation, C5, C2) were displaced \u00b10.3 \u00c5 along their imaginary modes and the six geometries queued as minimisations; the barrier table switches to these endpoints when both finish. This is not a full intrinsic reaction coordinate."
+  "text": "The session was suspended (quota) and every process was killed; finished result files survived. The CPU queue was restarted from a deduplicated 436-job list and two GPU streams were relaunched. The C2 thiolate saddle point hit GPU out-of-memory again while another Hessian peaked near 9.6 GB, so each job now reports 6.5 GB less free device memory than there is, and Hessians stay serialised by a file lock. The C2 saddle point then converged (one imaginary mode, 181i cm⁻¹, S–C 2.37 Å). For C6 both xTB path ends relaxed at DFT level to the same adduct (S–C 1.89 Å), so no C6 reaction energy or barrier is quoted from them; the C6 saddle search is still running. To check connectivity at DFT level, the converged saddle points (cyclisation, C5, C2) were displaced ±0.3 Å along their imaginary modes and the six geometries queued as minimisations; the barrier table switches to these endpoints when both finish. This is not a full intrinsic reaction coordinate."
  },
  {
   "t": "step 21",
@@ -108,5 +108,10 @@
   "t": "step 22",
   "title": "CPU queue finished; C6 scan; reoxidation and radical species at DFT level; pKa error corrected; interim report",
   "text": "All 448 CPU single points and all 99 composite reactions are complete. The constrained S-C6 scan (3.5 to 1.9 A) falls monotonically by 16.3 kcal/mol: no barrier at C6 at this level. At the user's direction the GPU queue was cut to 22 reoxidation and radical species (79 others deferred, list kept); all finished, giving 77 GPU optimisation + Hessian results. The dopamine cation had to be rerun because its first result was stored under a non-standard file name. Correction: the continuum error on thiol deprotonation is +10 to +17 kcal/mol at pH 0 (methanethiol 31.3 vs 14.1), not about 7 as stated earlier, which had compared a pH 7.4 value with a pH 0 value; energies relative to free thiolate anions are therefore too negative. The session was suspended twice more during this step. The interim report is README.md."
+ },
+ {
+  "t": "step 23",
+  "title": "IRC, amine addition, H-atom transfer, comparison with the ORCA repositories",
+  "text": "DFT path following from the cyclisation and C5/C2 thiolate saddle points connects the assigned reactants and products. Methylamine addition saddle points found at C5 and C6 (one imaginary mode each): dG‡ 15.1 and 10.2 kcal/mol at wB97X-D3BJ/def2-TZVPD from the contact complex, adduct about thermoneutral. Matched cross-engine checks on ORCA geometries: chlorogenate H transfer 14.81 (ORCA) vs 14.79 (GPU4PySCF), catechol pair 14.33 vs 14.35, both wB97M-V. Against DLPNO-CCSD(T) 14.88 (catechol) PBE0-D3BJ gives 11.11 and wB97X-D3BJ 14.85, the latter only from the lowest SCF solution (24.3 from the default start). Ascorbate to dopamine-semiquinone H transfer: electronic barrier 3.3 (PBE0) and 8.8 (wB97X-D3BJ/def2-SVPD), partial Hessian only. Caffeate saddle search failed; chlorogenate gradients and the ascorbate def2-TZVPD single points exceeded GPU memory. Details: README sections 3a and 3b, CROSS_PROJECT.md."
  }
 ]

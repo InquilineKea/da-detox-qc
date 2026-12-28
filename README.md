@@ -29,9 +29,9 @@ The question: which small molecules can intercept reactive dopamine metabolites 
 - **Structures:** RDKit conformers, GFN2-xTB/ALPB(water) optimisation (xTB 6.7.1), connectivity re-checked after optimisation.
 - **Composite reaction free energies:** gas-phase DFT energy (PBE0-D3BJ or ωB97X-D3BJ, def2-TZVPD, PySCF 2.15.1) + SMD(water) solvation free energy (PBE0-D3BJ/def2-SVPD) + GFN2-xTB RRHO thermal term + 1 atm → 1 M correction. Reactions that release or consume a proton use an aqueous proton free energy of −265.9 kcal/mol and are then shifted to pH 7.4.
 - **GPU level:** GPU4PySCF 1.9.3, PBE0-D3BJ/def2-SVPD in SMD water, geomeTRIC optimisation, analytic Hessian, quasi-RRHO free energies. Radicals are unrestricted.
-- **Transition states:** located from GFN2-xTB relaxed scans, refined at the GPU level, confirmed by one imaginary mode, then displaced ±0.3 Å along that mode and minimised both ways. **No intrinsic-reaction-coordinate calculation was run.**
+- **Transition states:** located from GFN2-xTB relaxed scans, refined at the GPU level, confirmed by one imaginary mode, then displaced ±0.3 Å along that mode and minimised both ways. Added 2026-12-27: DFT path following (IRC) from the cyclisation, C5- and C2-thiolate and both methylamine saddle points (section 3a).
 - **Cross-level check:** single points on the same GPU geometries with PBE0-D3BJ/def2-TZVPD, ωB97X-D3BJ/def2-SVPD and ωB97X-D3BJ/def2-TZVPD, all in SMD water.
-- **ORCA was not used** (no licensed download was available). A matched calibration set for an external ORCA campaign is in `calibration/`.
+- **ORCA was not run here** (no licensed download was available). Added 2026-12-28: the ORCA 6.1.1 results of three related repositories were compared with matched GPU4PySCF/PySCF calculations on the ORCA geometries; see [CROSS_PROJECT.md](CROSS_PROJECT.md) and section 3b.
 
 ## 3. Barriers: working level versus larger basis and a range-separated hybrid
 
@@ -49,6 +49,47 @@ The question: which small molecules can intercept reactive dopamine metabolites 
 - Relative to separated quinone cation + thiolate anion there is no free-energy barrier at any level, but that reference depends on the ion-pair binding energy, which changes by about 9–12 kcal/mol across the four levels. It should be read as "at or near diffusion control", not as a number. The same under-solvation of small anions that spoils the thiol pKa (section 12) makes every "quinone + thiolate" energy relative to separated ions too negative, including the −17 adduct energies in section 4.
 - **C6 thiolate addition:** the saddle search converged to a minimum (no imaginary mode). A constrained S–C6 scan from 3.5 to 1.9 Å in 0.2 Å steps falls monotonically by 16.3 kcal/mol (electronic energy, working level). No C6 barrier exists at this level and none is quoted.
 - GFN2-xTB barriers were not reliable: 3.5 for cyclisation, and it predicted C5 thiolate addition to be uphill (+5.9) where DFT gives −6.5.
+
+## 3a. Path following and amine addition (added 2026-12-27)
+
+IRC at PBE0-D3BJ/def2-SVPD/SMD from each saddle point; energies relative to the saddle, kcal/mol.
+
+| Saddle point | Reactant end | Product end |
+|---|---|---|
+| Cyclisation (N–C6) | 3.67 Å, −8.0 | 1.50 Å, −18.1 |
+| MeS⁻ at C5 (S–C) | 2.98 Å, −4.1 | 1.86 Å, −10.8 |
+| MeS⁻ at C2 (S–C) | 2.79 Å, −1.1 | 1.87 Å, −7.2 |
+
+The cyclisation paths stopped at the 80-step cap with residual forces near zero.
+
+Methylamine (neutral, lysine side-chain model) + dopamine quinone. Both saddle points have one imaginary mode on the forming N–C bond (381i at C5, 139i cm⁻¹ at C6). ΔG‡ from each site's own contact complex, same geometries at every level:
+
+| Site | PBE0/SVPD | PBE0/TZVPD | ωB97X-D/SVPD | ωB97X-D/TZVPD | ΔG complex → adduct (ωB97X-D/TZVPD) |
+|---|---|---|---|---|---|
+| C5 | 11.5 | 12.0 | 14.6 | 15.1 | −1.5 |
+| C6 | 4.7 | 5.8 | 9.1 | 10.2 | +0.4 |
+
+- The amine barrier (10–15) is well above the thiolate barrier (4–6), in line with the experimental order lysine ≪ cysteine, and the zwitterionic amine adduct is about thermoneutral.
+- The reverse-direction IRC runs for both amine saddle points were cut off by a machine restart and finished by plain minimisation from the last path point; all four endpoints are minima.
+- The lysine deprotonation cost at pH 7.4 is not included.
+
+## 3b. H-atom transfer to the dopamine semiquinone and cross-engine checks (added 2026-12-28)
+
+Full tables, sources and caveats are in [CROSS_PROJECT.md](CROSS_PROJECT.md). Electronic barriers from the reactant complex, kcal/mol.
+
+| System | Result |
+|---|---|
+| Chlorogenate donor, ORCA geometries, ωB97M-V/def2-SVP gas | ORCA 14.81, GPU4PySCF 14.79; same ⟨S²⟩ (0.781 / 0.795) and spin distribution |
+| Catechol pair, ωB97M-V/def2-TZVP | ORCA 14.33, PySCF 14.35 |
+| Catechol pair vs DLPNO-CCSD(T) 14.88 (ORCA) | ωB97X-D3BJ 14.85 (lowest SCF solution; 24.3 from the default starting density), PBE0-D3BJ 11.11 |
+| Stacked-phenol pair vs DLPNO-CCSD(T) 20.14 (ORCA) | ωB97X-D3BJ 16.78, ωB97M-V 16.39, PBE0-D3BJ 10.61 |
+| Ascorbate donor, PBE0-D3BJ/def2-SVPD/SMD geometries | PBE0 3.3 (ΔE −7.0); ωB97X-D3BJ/def2-SVPD 8.8 (ΔE −8.6); ⟨S²⟩ 0.757–0.781 |
+| Caffeate donor | no barrier: saddle search failed (ΔE −6.6 between optimised complexes) |
+| Chlorogenate donor, own geometries | not possible: gradient exceeds GPU memory |
+
+- The ascorbate saddle rests on a partial finite-difference Hessian (transferring H and its two oxygens: one negative eigenvalue, 795i cm⁻¹). A full Hessian exceeds GPU memory, so a second imaginary mode is not excluded, and there is no thermal correction or path following. The def2-TZVPD single points also exceeded GPU memory.
+- PBE0 spreads the spin over both fragments at H-transfer saddle points and gives barriers 4–10 below the correlated references; PBE0 H-transfer barriers are lower bounds only.
+- Range-separated single points on H-transfer saddle points can converge to a higher, spin-delocalised SCF solution; several starting densities are required.
 
 ## 4. Comparison with experiment
 
@@ -243,7 +284,7 @@ Usable for conformer and path pre-screening; the worst case is thiyl-radical for
 - **Thermal terms** in the composite table come from GFN2-xTB and differ from DFT by up to 5.8 kcal/mol for individual species.
 - Two disagreements with experiment (5-S selectivity, adduct oxidisability) are unresolved. Both involve small energy differences (2–5 kcal/mol) within the error of the method, and proton-transfer or radical-chain steps that were not modelled.
 - Methanethiolate and methylamine are minimal models of cysteine and lysine side chains; no protein environment is included.
-- No DFT intrinsic reaction coordinate, no amine-addition barrier, no H-atom-transfer barriers, and no wavefunction-theory reference (e.g. DLPNO-CCSD(T)).
+- H-atom-transfer barriers: one system only (ascorbate), electronic energy, partial Hessian; caffeate and chlorogenate failed (section 3b). The only wavefunction-theory references are the two DLPNO-CCSD(T) pairs from the related ORCA repository.
 - Literature values were not checked against primary sources.
 - The network model's ascorbate rate constant, amine pKa and protein pool sizes are assumptions; its outputs are illustrative, not predictions.
 

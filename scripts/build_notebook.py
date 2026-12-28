@@ -74,7 +74,7 @@ def _qrrho(d, g):
     w = 1/(1+(50.0/nu)**4); dG = float(-T*((1-w)*(Sr-Sv)).sum())   # kcal/mol added to the harmonic G
     json.dump(dict(dG=dG, n_low=int((nu < 100).sum())), open(c, 'w')); return dG
 for g in gpu:
-    if g['file'] == 'result.json' and g.get('status') == 'ok' and g.get('kind') not in ('scan', 'sp'):
+    if g['file'] == 'result.json' and g.get('status') == 'ok' and g.get('kind') not in ('scan', 'sp', 'irc') and 'G_tot' in g:
         try: g['dG_qrrho'] = round(_qrrho(str(ROOT/'calc/gpu_opt'/g['level']/g['name']), g), 3); g['G_q'] = g['G_tot'] + g['dG_qrrho']/627.5095
         except Exception as e: g['G_q'] = g['G_tot']; g['qrrho_error'] = repr(e)[:100]
 gpu_extra = []; K = 627.5095
