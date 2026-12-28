@@ -44,7 +44,8 @@ H transfer in the catechol complex of `dopamine-redox-chemistry` (27 atoms, doub
 | PBE0-D3BJ/def2-TZVP | 11.11 | this work |
 | ωB97X-D3BJ/def2-TZVP, lowest SCF solution (spin localised on one ring) | 14.85 | this work |
 | ωB97X-D3BJ/def2-TZVP, SCF solution reached from the default or UHF starting density (spin half on each ring) | 24.32 | this work; 9.5 above the lowest solution at the saddle |
-| ωB97M-V (PySCF), stacked-phenol pair | running | this work, `results/orca_xcheck_small.json` |
+| ωB97M-V/def2-TZVP, PySCF (ORCA: 14.33) | 14.35 | this work: second matched cross-engine point, 0.02 apart |
+| Stacked-phenol pair, PBE0-D3BJ/def2-TZVP (DLPNO-CCSD(T) NormalPNO: 20.14; r²SCAN-3c: 8.11) | 10.61 | this work; ωB97X-D3BJ and ωB97M-V running (`results/orca_xcheck_small.json`) |
 
 ωB97X-D3BJ, the validation functional of this repository, reproduces the coupled-cluster barrier to 0.03, but only when the saddle-point
 SCF is started from the reactant-complex density. From the default starting density it converges to a spin-delocalised solution that is
@@ -52,7 +53,7 @@ SCF is started from the reactant-complex density. From the default starting dens
 to be run from at least two starting densities and the lowest solution reported (the closed-shell cyclisation, thiolate and amine saddle
 points are not affected).
 
-PBE0-D3BJ is 3.8 below the coupled-cluster reference here; r²SCAN-3c is 9.4 below. This is the same direction and size as the PBE0 →
+PBE0-D3BJ is 3.8 below the coupled-cluster reference for catechol and 9.5 below for the stacked phenol pair (r²SCAN-3c: 9.4 and 12.0 below). This is the same direction and size as the PBE0 →
 ωB97X-D shifts found in this repository for cyclisation (+6), thiolate addition (+2) and amine addition (+4 to +5).
 
 ## 3. Results on the same chemistry at different levels (not matched)
@@ -89,5 +90,7 @@ PBE0-D3BJ is 3.8 below the coupled-cluster reference here; r²SCAN-3c is 9.4 bel
   finite-difference Hessian (transferring H and its two oxygens) was possible: one negative eigenvalue (795i cm⁻¹ in that block), which
   cannot exclude a second imaginary mode elsewhere. No thermal correction, no path following, and the endpoints are optimised xTB path
   ends. Spin at the saddle is spread over both fragments, so by sections 1–2 this PBE0 value is a lower bound; the ωB97X-D check is pending.
-- Caffeate and chlorogenate H-transfer saddle searches at the same level are still running.
+- Caffeate → dopamine-semiquinone (42 atoms, same level): reactant and product complexes optimised, ΔE −6.6; the saddle search is running.
+- Chlorogenate (64 atoms): at PBE0-D3BJ/def2-SVPD/SMD the SCF converges but the analytic gradient exceeds the 15 GB GPU, for all three
+  structures. Not pursued here; the ORCA stationary points of `cga-dopamine-semiquinone-hat` are the reference for this system (section 1).
 - NQO1 pocket mapping, reaction-diffusion modelling and the P187S viewer in the other repositories have no counterpart here.
