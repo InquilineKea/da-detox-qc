@@ -91,8 +91,9 @@ PBE0-D3BJ is 3.8 below the coupled-cluster reference for catechol and 9.5 below 
   cannot exclude a second imaginary mode elsewhere. No thermal correction, no path following, and the endpoints are optimised xTB path
   ends. Spin at the saddle is spread over both fragments, so by sections 1–2 this PBE0 value is a lower bound; the ωB97X-D check is pending.
 - Ascorbate, range-separated check on the same three geometries (SMD water, each structure converged from three starting densities):
-  ωB97X-D3BJ/def2-SVPD gives ΔE‡ 8.8 and ΔE −8.6; a second SCF solution at the saddle lies 1.4 higher (10.2). PBE0-D3BJ/def2-SVPD has a
-  single solution (3.3). The PBE0 barrier is therefore 5.5 too low on its own geometry, as for the catechol benchmark. def2-TZVPD is running.
+  ωB97X-D3BJ/def2-SVPD gives ΔE‡ 8.8 and ΔE −8.6 (default and product-density starts agree; spin 0.21 on dopamine, 0.79 on ascorbate,
+  ⟨S²⟩ 0.761; the start from the reactant density did not converge in 150 iterations and is discarded). PBE0-D3BJ/def2-SVPD gives one
+  solution from all three starts (3.3; spin 0.47 / 0.53). The PBE0 barrier is therefore 5.5 too low on its own geometry, as for the catechol benchmark. def2-TZVPD is running.
 - Caffeate → dopamine-semiquinone (42 atoms, same level): reactant and product complexes optimised, ΔE −6.6. The saddle search failed: the
   energy stayed flat while the gradient stayed large and the SCF finally did not converge, which points to the same two-solution problem
   (`calc/gpu_opt/pbe0-d3bj_def2-svpd/HATCA_TS/failure_note.txt`). No caffeate barrier is reported.
