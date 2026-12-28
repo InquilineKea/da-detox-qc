@@ -22,7 +22,9 @@ geometries (`data/hybrid_checks/smd/{reactant,ts}.xyz` of the ORCA repository). 
 | same: ⟨S²⟩ reactant / saddle | 0.781 / 0.795 | 0.781 / 0.795 | yes |
 | same: spin on chlorogenate / dopamine at the saddle | 0.94 / 0.07 (Hirshfeld) | 0.93 / 0.07 (Mulliken) | population scheme differs |
 | same: absolute energies | −1811.692450 / −1811.668848 Eh | −1811.691458 / −1811.667896 Eh | both about 1.0 mEh higher here (integral approximation), cancels in the barrier |
-| ωB97M-V/def2-SVP, SMD water: ΔE‡ | 15.05 | not finished (GPU out of memory while sharing the card; rerun on CPU) | — |
+| ωB97M-V/def2-SVP, SMD water: ΔE‡ (saddle with spin on chlorogenate) | 15.05 (spin 0.98 / 0.02, ⟨S²⟩ 0.791) | 15.02 (spin 0.98 / 0.03, ⟨S²⟩ 0.791), SCF started from the gas-phase density | yes; SMD implementations differ, absolute energies 0.4–0.7 mEh higher here |
+| same: ΔE reactant → product complex | +1.57 | +1.59 | yes |
+| same, saddle SCF from the default starting density | — | 21.15 (spin 0.49 / 0.52, ⟨S²⟩ 0.772): a higher, delocalised SCF solution, not a barrier | — |
 | PBE0/def2-SVP: ΔE‡ | 11.67 (CPCM water, no dispersion) | 8.22 (gas, no dispersion) | no: solvent differs |
 | PBE0: spin chlorogenate / dopamine at the saddle | 0.48 / 0.52 | 0.61 / 0.39 | no: solvent differs |
 

@@ -18,15 +18,21 @@ else:
 xc, basis, solv = sys.argv[1:4]; which = (sys.argv[4] if len(sys.argv) > 4 else 're,ts,pr').split(',')
 src = ROOT.parent/'cga-dopamine-semiquinone-hat/data/hybrid_checks/smd'; names = dict(re='reactant.xyz', ts='ts.xyz', pr='product.xyz')
 out = ROOT/'calc/orca_xcheck'/f'{xc}_{basis}_{solv}.json'; res = json.load(open(out)) if out.exists() else {}
-for k in which:
+GAS0 = os.environ.get('XCHECK_GUESS') == 'gas'   # start the solvated SCF from the converged gas-phase density; stored under <k>_gasguess
+for k0 in which:
+    k = k0 + '_gasguess' if GAS0 else k0
     if k in res: continue
-    t0 = time.time(); mol = gto.M(atom=str(src/names[k]), basis=basis, charge=0, spin=1, verbose=4, output=str(out).replace('.json', f'_{k}.log'))
+    t0 = time.time(); mol = gto.M(atom=str(src/names[k0]), basis=basis, charge=0, spin=1, verbose=4, output=str(out).replace('.json', f'_{k}.log'))
     mf = dft.UKS(mol)
     if xc.endswith('-d3bj'): mf.xc = xc[:-5]; mf.disp = 'd3bj'
     else: mf.xc = xc
     mf.grids.atom_grid = (75, 302); mf.nlcgrids.atom_grid = (50, 194); mf = mf.density_fit()
+    dm0 = None
+    if GAS0:
+        mf.conv_tol = 1e-7; mf.kernel(); dm0 = cupy.asnumpy(cupy.asarray(mf.make_rdm1())); mf = mf.reset()
+        if not CPU: cupy.get_default_memory_pool().free_all_blocks()
     if solv == 'smd': mf = mf.SMD(); mf.with_solvent.solvent = 'water'
-    mf.conv_tol = 1e-9; mf.max_cycle = 200; e = float(mf.kernel())
+    mf.conv_tol = 1e-9; mf.max_cycle = 200; e = float(mf.kernel(dm0=None if dm0 is None else cupy.asarray(dm0)))
     dm = cupy.asnumpy(cupy.asarray(mf.make_rdm1())); pop = np.einsum('ij,ji->i', dm[0]-dm[1], mol.intor('int1e_ovlp')); sp = np.zeros(mol.natm)
     for i, lab in enumerate(mol.ao_labels(fmt=None)): sp[lab[0]] += pop[i]
     res[k] = dict(E=e, converged=bool(mf.converged), S2=float(mf.spin_square()[0]), spin_CGA=round(float(sp[:42].sum()), 3), spin_DA=round(float(sp[42:].sum()), 3),

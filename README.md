@@ -80,6 +80,7 @@ Full tables, sources and caveats are in [CROSS_PROJECT.md](CROSS_PROJECT.md). El
 | System | Result |
 |---|---|
 | Chlorogenate donor, ORCA geometries, ωB97M-V/def2-SVP gas | ORCA 14.81, GPU4PySCF 14.79; same ⟨S²⟩ (0.781 / 0.795) and spin distribution |
+| Same, SMD water | ORCA 15.05, GPU4PySCF 15.02 (lowest SCF solution; 21.15 from the default starting density) |
 | Catechol pair, ωB97M-V/def2-TZVP | ORCA 14.33, PySCF 14.35 |
 | Catechol pair vs DLPNO-CCSD(T) 14.88 (ORCA) | ωB97X-D3BJ 14.85 (lowest SCF solution; 24.3 from the default starting density), PBE0-D3BJ 11.11 |
 | Stacked-phenol pair vs DLPNO-CCSD(T) 20.14 (ORCA) | ωB97X-D3BJ 16.78, ωB97M-V 16.39, PBE0-D3BJ 10.61 |
