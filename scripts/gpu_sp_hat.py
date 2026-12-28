@@ -9,6 +9,7 @@ from common import *
 from pyscf import gto
 from gpu4pyscf import dft
 s = sys.argv[1]; base = ROOT/'calc/gpu_opt/pbe0-d3bj_def2-svpd'; wd = base/f'sphat@HAT{s}'; wd.mkdir(exist_ok=True)
+if not (base/f'HAT{s}_TS/result.json').exists(): sys.exit(f'HAT{s}_TS has no converged stationary point: nothing to check')
 out = wd/'result.json'; res = json.load(open(out)) if out.exists() else {}
 NDA = 22   # atoms 1-22: dopamine semiquinone fragment (the transferring H is counted with the donor)
 for xc, basis in (('wb97x-d3bj', 'def2-svpd'), ('pbe0-d3bj', 'def2-svpd'), ('wb97x-d3bj', 'def2-tzvpd')):

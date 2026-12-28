@@ -90,7 +90,12 @@ PBE0-D3BJ is 3.8 below the coupled-cluster reference for catechol and 9.5 below 
   finite-difference Hessian (transferring H and its two oxygens) was possible: one negative eigenvalue (795i cm⁻¹ in that block), which
   cannot exclude a second imaginary mode elsewhere. No thermal correction, no path following, and the endpoints are optimised xTB path
   ends. Spin at the saddle is spread over both fragments, so by sections 1–2 this PBE0 value is a lower bound; the ωB97X-D check is pending.
-- Caffeate → dopamine-semiquinone (42 atoms, same level): reactant and product complexes optimised, ΔE −6.6; the saddle search is running.
+- Ascorbate, range-separated check on the same three geometries (SMD water, each structure converged from three starting densities):
+  ωB97X-D3BJ/def2-SVPD gives ΔE‡ 8.8 and ΔE −8.6; a second SCF solution at the saddle lies 1.4 higher (10.2). PBE0-D3BJ/def2-SVPD has a
+  single solution (3.3). The PBE0 barrier is therefore 5.5 too low on its own geometry, as for the catechol benchmark. def2-TZVPD is running.
+- Caffeate → dopamine-semiquinone (42 atoms, same level): reactant and product complexes optimised, ΔE −6.6. The saddle search failed: the
+  energy stayed flat while the gradient stayed large and the SCF finally did not converge, which points to the same two-solution problem
+  (`calc/gpu_opt/pbe0-d3bj_def2-svpd/HATCA_TS/failure_note.txt`). No caffeate barrier is reported.
 - Chlorogenate (64 atoms): at PBE0-D3BJ/def2-SVPD/SMD the SCF converges but the analytic gradient exceeds the 15 GB GPU, for all three
   structures. Not pursued here; the ORCA stationary points of `cga-dopamine-semiquinone-hat` are the reference for this system (section 1).
 - NQO1 pocket mapping, reaction-diffusion modelling and the P187S viewer in the other repositories have no counterpart here.
