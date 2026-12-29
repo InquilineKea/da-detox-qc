@@ -1,4 +1,6 @@
-# Intercepting reactive dopamine metabolites without NQO1: a quantum-chemistry interim report
+# Quinone Catchers
+
+**Intercepting reactive dopamine metabolites without NQO1: a quantum-chemistry interim report**
 
 **Preliminary, AI-assisted work; not peer reviewed.** Every calculation, script
 and line of prose here was produced by the Devin coding agent on 2026-12-25 and
