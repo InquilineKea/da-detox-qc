@@ -32,7 +32,7 @@ for lab, ts, rc, pc, sep in (('DAQ cyclisation (free amine)', 'R8_TS', 'R8_p', '
 pKa_amine = 9.6; dep = RT*math.log(1+10**(pKa_amine-7.4))
 out['experiment'] = {
  'cyclisation': dict(k_s=0.15, pH=7.4, dG_act_apparent=round(eyr(0.15), 2), amine_deprotonation_at_pH7p4=round(dep, 2), pKa_amine_assumed=pKa_amine,
-                     dG_act_intrinsic_free_amine=round(eyr(0.15)-dep, 2), source='Tse, McCreery, Adams, J. Med. Chem. 1976, 19, 37 (via Zucca et al. 2017 review)',
+                     dG_act_intrinsic_free_amine=round(eyr(0.15)-dep, 2), source='Tse, McCreery, Adams, J. Med. Chem. 1976, 19, 37 (via Zucca et al. 2017 review; same measurement quoted as 0.147 s-1, t-half 4.7 s, 18.5 kcal-mol-1 at pH 7.4 by Umek et al., Front. Mol. Neurosci. 2018, 11, 467, which notes Mg2+ was present)',
                      pH_trend='base-catalysed: dopaquinone 0.20 s-1 at pH 5.6 vs 7.6 s-1 at pH 7.6 (Thompson et al. 1985, dopaquinone not dopamine quinone)'),
  'cysteine': dict(K_complex=1.09e-3, k_decomp_s=1830, dG_act_from_complex=round(eyr(1830), 2), k2_app_M_s=6.0e6, source='Jameson et al., Org. Biomol. Chem. 2004, 2, 777; reversible complex then first-order decay to 5-S-Cys-DA'),
  'relative_rates_pH7p4': dict(Cys=2100, GSH=1400, Lys=0.47, cyclisation=1, source='Tse 1976 as quoted by Ito, Sugumaran, Wakamatsu, Int. J. Mol. Sci. 2020, 21, 6080'),

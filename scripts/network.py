@@ -10,8 +10,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent; RT = 0.0019872*298.15
 dG = {r['id']: r['dG_pH7p4_mean'] for r in json.load(open(ROOT/'notebook/data.json'))['reactions']}
 frac = lambda pH, pKa: 1/(1+10**(pKa-pH))            # deprotonated fraction
 P = {  # value, source
- 'k_cyc_7.4': (0.15, 'expt: Tse, McCreery, Adams, J. Med. Chem. 1976, 19, 37 (s-1, pH 7.4)'),
- 'pKa_DAQ_amine': (9.6, 'ASSUMED (typical primary alkylammonium; our continuum value is 11.0 and known to be biased)'),
+ 'k_cyc_7.4': (0.15, 'expt: Tse, McCreery, Adams, J. Med. Chem. 1976, 19, 37 (s-1, pH 7.4); reported as 0.147 s-1 / 18.5 kcal-mol-1 by Umek et al. 2018, measured with Mg2+ present. Primary paper not read'),
+ 'pKa_DAQ_amine': (9.6, 'expt: 9.58 for dopamine o-quinone, Young & Babbitt, J. Org. Chem. 1983, 48, 562 (via Umek et al., Front. Mol. Neurosci. 2018, 11, 467). Kept at 9.6 so published outputs do not shift; our continuum value is 11.0 and known to be biased'),
  'k_Cys_7.4': (6.0e6, 'expt-derived: Jameson et al. 2004 (50 uM Cys reacts 2000x faster than cyclisation => 2000*0.15/50e-6 M-1 s-1)'),
  'k_GSH_7.4': (6.0e6*1400/2100, 'expt-derived: Tse 1976 relative rates Cys 2100 : GSH 1400 (assumes equal nucleophile concentrations)'),
  'k_Lys_7.4': (6.0e6*0.47/2100, 'expt-derived: Tse 1976 relative rate 0.47 (same assumption)'),
