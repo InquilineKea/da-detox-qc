@@ -1,0 +1,33 @@
+name: Preserve legacy dopamine atlas links
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/legacy-atlas-redirects.yml','scripts/redirect_to_dopamine_atlas.py']
+permissions:
+  contents: write
+jobs:
+  redirect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify live destination before redirecting the old notebook
+        run: |
+          python3 - <<'PY'
+          import urllib.request
+          base="https://inquilinekea.github.io/dopamine-quinone-detox-atlas/"
+          for p in ("", "notebook/da-detox-notebook.html", "kit-fallback.js", "related.js"):
+              with urllib.request.urlopen(base+p, timeout=30) as r:
+                  assert r.status==200
+                  if p.endswith(".html") or not p: assert b"Dopamine Quinone Detoxification Atlas" in r.read()
+          PY
+      - run: python3 scripts/redirect_to_dopamine_atlas.py
+      - name: Commit redirects while retaining all original content
+        run: |
+          git diff --check
+          if git diff --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -u
+          git commit -m "Preserve original dopamine notebook URLs and route to canonical atlas"
+          git push origin HEAD:main
